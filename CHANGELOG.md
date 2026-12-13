@@ -6,6 +6,13 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), ver
 ## [Non publié]
 
 ### Ajouté
+- Recherche texte (interface et API, paramètre `q`), relances dues du jour (compteur, filtre et endpoint `/api/relances`).
+- Import CSV de prospects avec validation ligne par ligne et déduplication par SIRET ou nom+ville.
+- Sauvegarde et restauration de la base SQLite depuis l'interface, avec validation du fichier et copie de sécurité automatique avant restauration.
+- Historique d'audit par prospect (table dédiée, évolution du score affichée dans la fiche).
+- Modèle d'e-mail éditable dans l'interface (stocké localement, marqueurs `{nom}`, `{ville}`, `{company}`, `{salut}`, `{signature}`, `{footer}`).
+- Vue des doublons probables (nom+ville, téléphone ou e-mail identiques), sans fusion automatique.
+- Schéma du pipeline et FAQ RGPD/prospection dans le README.
 - Boutons d'interface « Scanner OSM », « Auditer les sites » et « Compléter villes » (géocodage inverse), avec retour de progression et d'erreur dans l'interface.
 - Badges CI / licence / Python / release et liens croisés vers les autres projets AB Solutions et absolutionsweb.fr dans les README.
 

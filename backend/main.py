@@ -5,15 +5,18 @@ import hmac
 import io
 import json
 import logging
+import os
+import re
 import smtplib
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timedelta, timezone
 from email.message import EmailMessage
+from pathlib import Path
 from typing import Any, AsyncIterator, Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
@@ -34,10 +37,11 @@ from backend.config import (
     SMTP_APP_PASSWORD,
     SMTP_EMAIL,
 )
-from backend.database import compute_tags, get_connection, init_db
+from backend import database as db_module
+from backend.database import compute_tags, get_connection, get_setting, init_db, set_setting, upsert_prospect
 from backend.human_outreach import generate_outreach
 from backend.mockup_generator import generate_mockup_png
-from backend.prospect_scanner import clean_website, scan_overpass, scan_sirene
+from backend.prospect_scanner import clean_website, normalize_name, scan_overpass, scan_sirene
 from backend.web_auditor import audit_prospects
 
 logger = logging.getLogger("ab_prospect_radar")
@@ -135,8 +139,14 @@ def get_stats() -> dict[str, Any]:
     for r in rows:
         for t in json.loads(r["tags"] or "[]"):
             tag_counts[t] = tag_counts.get(t, 0) + 1
+    relances_dues = conn.execute(
+        "SELECT COUNT(*) FROM prospects WHERE date_relance IS NOT NULL AND date_relance != '' "
+        "AND date_relance <= ? AND statut_kanban NOT IN ('GAGNE', 'PERDU', 'NE_PAS_CONTACTER')",
+        (paris_today(),),
+    ).fetchone()[0]
     conn.close()
     return {
+        "relances_dues": relances_dues,
         "total": total,
         "with_phone": with_phone,
         "with_email": with_email,
@@ -157,6 +167,8 @@ def list_prospects(
     has_phone: bool = Query(False),
     has_email: bool = Query(False),
     max_audit_score: Optional[int] = Query(None),
+    q: Optional[str] = Query(None, description="Recherche texte (nom, ville, secteur, adresse, e-mail, téléphone, SIRET)"),
+    relances_dues: bool = Query(False, description="Uniquement les relances dues (date <= aujourd'hui, Europe/Paris)"),
     limit: int = Query(500, ge=1, le=2000),
 ) -> list[dict[str, Any]]:
     conn = get_connection()
@@ -176,6 +188,15 @@ def list_prospects(
     if max_audit_score is not None:
         query += " AND audit_score IS NOT NULL AND audit_score <= ?"
         params.append(max_audit_score)
+    if relances_dues:
+        query += (" AND date_relance IS NOT NULL AND date_relance != '' AND date_relance <= ?"
+                  " AND statut_kanban NOT IN ('GAGNE', 'PERDU', 'NE_PAS_CONTACTER')")
+        params.append(paris_today())
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query += (" AND (nom LIKE ? OR ville LIKE ? OR secteur LIKE ? OR adresse LIKE ?"
+                  " OR email LIKE ? OR telephone LIKE ? OR siret LIKE ?)")
+        params.extend([like] * 7)
 
     rows = conn.execute(query, params).fetchall()
     conn.close()
@@ -260,10 +281,12 @@ def update_prospect(prospect_id: int, body: UpdateProspectBody) -> dict[str, Any
 def get_outreach(prospect_id: int, variant: Optional[int] = Query(None)) -> dict[str, Any]:
     conn = get_connection()
     row = conn.execute("SELECT * FROM prospects WHERE id = ?", (prospect_id,)).fetchone()
+    raw_template = get_setting(conn, "email_template")
     conn.close()
     if not row:
         raise HTTPException(status_code=404, detail="Prospect introuvable")
-    return generate_outreach(dict(row), variant_idx=variant)
+    custom = json.loads(raw_template) if raw_template else None
+    return generate_outreach(dict(row), variant_idx=variant, custom_template=custom)
 
 
 class ContactLogBody(BaseModel):
@@ -456,6 +479,237 @@ async def reverse_geocode_missing(limit: int = Query(50, ge=1, le=500)) -> dict[
     return {"checked": len(rows), "updated": updated}
 
 
+@app.get("/api/relances")
+def list_relances_due() -> list[dict[str, Any]]:
+    """Relances dues du jour (et en retard), hors statuts clos, triées par priorité."""
+    return list_prospects(max_dist=100000.0, naf=None, tag=None, statut=None,
+                          has_phone=False, has_email=False, max_audit_score=None,
+                          q=None, relances_dues=True, limit=200)
+
+
+@app.get("/api/prospects/{prospect_id}/audit-history")
+def get_audit_history(prospect_id: int) -> list[dict[str, Any]]:
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT date, url, score, statut, defauts FROM audit_history WHERE prospect_id = ? ORDER BY date ASC",
+        (prospect_id,),
+    ).fetchall()
+    conn.close()
+    return [{**dict(r), "defauts_list": json.loads(r["defauts"] or "[]")} for r in rows]
+
+
+class EmailTemplateBody(BaseModel):
+    subject: str = ""
+    body: str
+
+
+@app.get("/api/settings/email-template")
+def get_email_template() -> dict[str, Any]:
+    conn = get_connection()
+    raw = get_setting(conn, "email_template")
+    conn.close()
+    return json.loads(raw) if raw else {"subject": "", "body": ""}
+
+
+@app.put("/api/settings/email-template", dependencies=[Depends(require_token)])
+def put_email_template(payload: EmailTemplateBody) -> dict[str, Any]:
+    if not payload.body.strip():
+        raise HTTPException(status_code=400, detail="Le corps du modèle ne peut pas être vide")
+    if len(payload.subject) > 300 or len(payload.body) > 10000:
+        raise HTTPException(status_code=400, detail="Modèle trop long (objet 300, corps 10000 caractères max)")
+    conn = get_connection()
+    set_setting(conn, "email_template", json.dumps(
+        {"subject": payload.subject.strip(), "body": payload.body}, ensure_ascii=False))
+    conn.commit()
+    conn.close()
+    return {"status": "saved"}
+
+
+@app.delete("/api/settings/email-template", dependencies=[Depends(require_token)])
+def delete_email_template() -> dict[str, Any]:
+    conn = get_connection()
+    set_setting(conn, "email_template", None)
+    conn.commit()
+    conn.close()
+    return {"status": "reset"}
+
+
+@app.get("/api/duplicates")
+def list_duplicates() -> list[dict[str, Any]]:
+    """Doublons probables : même nom normalisé + ville, même téléphone ou même e-mail."""
+    conn = get_connection()
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, nom, nom_normalise, ville, telephone, email, statut_kanban FROM prospects"
+    ).fetchall()]
+    conn.close()
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in rows:
+        keys = []
+        if r["nom_normalise"]:
+            keys.append(("nom+ville", f"{r['nom_normalise']}|{(r['ville'] or '').strip().lower()}"))
+        digits = re.sub(r"\D", "", r["telephone"] or "")
+        if len(digits) >= 9:
+            keys.append(("téléphone", digits))
+        if r["email"]:
+            keys.append(("e-mail", r["email"].strip().lower()))
+        for key in keys:
+            groups.setdefault(key, []).append(r)
+    seen: set[tuple[int, ...]] = set()
+    result = []
+    for (reason, _value), members in groups.items():
+        ids = tuple(sorted(m["id"] for m in members))
+        if len(members) < 2 or ids in seen:
+            continue
+        seen.add(ids)
+        result.append({"reason": reason, "prospects": [
+            {k: m[k] for k in ("id", "nom", "ville", "telephone", "email", "statut_kanban")} for m in members
+        ]})
+        if len(result) >= 100:
+            break
+    return result
+
+
+_IMPORT_ALIASES = {
+    "nom": "nom", "name": "nom", "entreprise": "nom", "raison_sociale": "nom",
+    "ville": "ville", "city": "ville", "telephone": "telephone", "tel": "telephone",
+    "phone": "telephone", "email": "email", "mail": "email", "site_web": "site_web",
+    "site": "site_web", "website": "site_web", "secteur": "secteur", "adresse": "adresse",
+    "address": "adresse", "code_postal": "code_postal", "cp": "code_postal",
+    "siret": "siret", "naf": "naf",
+}
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+@app.post("/api/import/csv", dependencies=[Depends(require_token)])
+async def import_csv(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Import CSV de prospects (colonnes reconnues : nom, ville, telephone, email, site_web, secteur, adresse, code_postal, siret, naf)."""
+    raw = await file.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Fichier trop volumineux (2 Mo max)")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    first_line = text.splitlines()[0] if text.splitlines() else ""
+    delimiter = ";" if first_line.count(";") >= first_line.count(",") else ","
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    if not reader.fieldnames:
+        raise HTTPException(status_code=400, detail="CSV sans en-tête")
+    mapping = {}
+    for field in reader.fieldnames:
+        key = (field or "").strip().lower().replace(" ", "_")
+        if key in _IMPORT_ALIASES:
+            mapping[field] = _IMPORT_ALIASES[key]
+    if "nom" not in mapping.values():
+        raise HTTPException(status_code=400, detail="Colonne 'nom' introuvable dans le CSV")
+
+    conn = get_connection()
+    imported = 0
+    errors: list[str] = []
+    for lineno, row in enumerate(reader, start=2):
+        if lineno > 5001:
+            errors.append("Limite de 5000 lignes atteinte, suite ignorée")
+            break
+        data = {mapping[k]: (v or "").strip() for k, v in row.items() if k in mapping}
+        nom = data.get("nom", "")
+        if not nom:
+            errors.append(f"Ligne {lineno} : nom vide, ignorée")
+            continue
+        email = data.get("email") or None
+        if email and not _EMAIL_RE.match(email):
+            errors.append(f"Ligne {lineno} : e-mail invalide ({email}), ignorée")
+            continue
+        siret = re.sub(r"\D", "", data.get("siret") or "") or None
+        upsert_prospect(conn, {
+            "siret": siret,
+            "alt_key": None if siret else f"import:{normalize_name(nom)}:{(data.get('ville') or '').strip().lower()}",
+            "source": "import",
+            "nom": nom,
+            "nom_normalise": normalize_name(nom),
+            "naf": data.get("naf") or None,
+            "secteur": data.get("secteur") or None,
+            "adresse": data.get("adresse") or None,
+            "code_postal": data.get("code_postal") or None,
+            "ville": data.get("ville") or None,
+            "site_web": clean_website(data.get("site_web")),
+            "site_source": "manuel" if clean_website(data.get("site_web")) else None,
+            "telephone": data.get("telephone") or None,
+            "email": email,
+        })
+        imported += 1
+    conn.commit()
+    conn.close()
+    return {"imported": imported, "errors": errors[:20]}
+
+
+@app.get("/api/backup", dependencies=[Depends(require_token)])
+def download_backup() -> Response:
+    """Sauvegarde complète de la base SQLite (fichier téléchargeable)."""
+    db_path = Path(db_module.DB_PATH)
+    tmp_path = db_path.with_suffix(".backup-tmp.db")
+    conn = get_connection()
+    dest = sqlite3.connect(str(tmp_path))
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+        conn.close()
+    payload = tmp_path.read_bytes()
+    tmp_path.unlink(missing_ok=True)
+    filename = f"ab_prospects_backup_{paris_today()}.db"
+    return Response(content=payload, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.post("/api/restore", dependencies=[Depends(require_token)])
+async def restore_backup(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Restaure une sauvegarde SQLite après validation ; l'ancienne base est conservée à côté."""
+    raw = await file.read(50 * 1024 * 1024 + 1)
+    if len(raw) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Fichier trop volumineux (50 Mo max)")
+    if not raw.startswith(b"SQLite format 3\x00"):
+        raise HTTPException(status_code=400, detail="Ce fichier n'est pas une base SQLite")
+    db_path = Path(db_module.DB_PATH)
+    tmp_path = db_path.with_suffix(".restore-tmp.db")
+    tmp_path.write_bytes(raw)
+    try:
+        check = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+        try:
+            tables = {r[0] for r in check.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            integrity = check.execute("PRAGMA quick_check").fetchone()[0]
+        finally:
+            check.close()
+    except sqlite3.Error:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Base SQLite illisible")
+    if "prospects" not in tables or integrity != "ok":
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Sauvegarde invalide (table prospects absente ou intégrité KO)")
+
+    safety = None
+    if db_path.exists():
+        stamp = datetime.now(PARIS_TZ).strftime("%Y%m%d-%H%M%S")
+        safety = db_path.with_name(f"backup-before-restore-{stamp}.db")
+        conn = get_connection()
+        dest = sqlite3.connect(str(safety))
+        try:
+            conn.backup(dest)
+        finally:
+            dest.close()
+            conn.close()
+    os.replace(tmp_path, db_path)
+    for suffix in ("-wal", "-shm"):
+        Path(str(db_path) + suffix).unlink(missing_ok=True)
+    init_db()
+    conn = get_connection()
+    total = conn.execute("SELECT COUNT(*) FROM prospects").fetchone()[0]
+    conn.close()
+    return {"status": "restored", "prospects": total,
+            "safety_backup": safety.name if safety else None}
+
+
+
 def csv_safe(value: Any) -> Any:
     """Neutralise l'injection de formule CSV (cellules commençant par =, +, -, @)."""
     if isinstance(value, str) and value.lstrip()[:1] in ("=", "+", "-", "@", "\t", "\r"):
@@ -472,6 +726,8 @@ def export_csv(
     has_phone: bool = Query(False),
     has_email: bool = Query(False),
     max_audit_score: Optional[int] = Query(None),
+    q: Optional[str] = Query(None),
+    relances_dues: bool = Query(False),
     limit: int = Query(500, ge=1, le=2000),
 ) -> StreamingResponse:
     """Exporte en CSV les prospects correspondant aux filtres courants (mêmes paramètres que /api/prospects)."""
@@ -483,6 +739,8 @@ def export_csv(
         has_phone=has_phone,
         has_email=has_email,
         max_audit_score=max_audit_score,
+        q=q,
+        relances_dues=relances_dues,
         limit=limit,
     )
     output = io.StringIO()
@@ -513,6 +771,8 @@ def export_json(
     has_phone: bool = Query(False),
     has_email: bool = Query(False),
     max_audit_score: Optional[int] = Query(None),
+    q: Optional[str] = Query(None),
+    relances_dues: bool = Query(False),
     limit: int = Query(500, ge=1, le=2000),
 ) -> Response:
     """Exporte les prospects filtrés au format JSON téléchargeable."""
@@ -524,6 +784,8 @@ def export_json(
         has_phone=has_phone,
         has_email=has_email,
         max_audit_score=max_audit_score,
+        q=q,
+        relances_dues=relances_dues,
         limit=limit,
     )
     payload = json.dumps({"count": len(items), "prospects": items}, ensure_ascii=False, indent=2)

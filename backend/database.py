@@ -84,6 +84,23 @@ def init_db() -> None:
                 UNIQUE(run_type, naf_ou_cat)
             );
 
+            CREATE TABLE IF NOT EXISTS audit_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                prospect_id INTEGER NOT NULL,
+                date TEXT NOT NULL,
+                url TEXT,
+                score INTEGER,
+                statut TEXT,
+                defauts TEXT, -- JSON list
+                FOREIGN KEY (prospect_id) REFERENCES prospects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_audit_history_prospect ON audit_history(prospect_id, date);
             CREATE INDEX IF NOT EXISTS idx_prospects_siret ON prospects(siret);
             CREATE INDEX IF NOT EXISTS idx_prospects_nom_norm ON prospects(nom_normalise);
             CREATE INDEX IF NOT EXISTS idx_prospects_distance ON prospects(distance_km);
@@ -263,3 +280,19 @@ def upsert_prospect(conn: sqlite3.Connection, data: dict[str, Any]) -> int:
         ),
     )
     return int(cur.lastrowid)
+
+
+def get_setting(conn: sqlite3.Connection, key: str) -> Optional[str]:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: Optional[str]) -> None:
+    if value is None:
+        conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+    else:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )

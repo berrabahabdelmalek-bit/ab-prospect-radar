@@ -254,6 +254,11 @@ async def audit_prospects(limit: int = 50, force: bool = False) -> list[dict[str
                         row["id"],
                     ),
                 )
+                conn.execute(
+                    "INSERT INTO audit_history (prospect_id, date, url, score, statut, defauts) VALUES (?, ?, ?, ?, ?, ?)",
+                    (row["id"], now, row["site_web"], res["audit_score"], res["audit_statut"],
+                     json.dumps(res["audit_defauts"], ensure_ascii=False)),
+                )
                 results.append({"id": row["id"], "nom": row["nom"], "url": row["site_web"], **res})
 
         await asyncio.gather(*[_worker(r) for r in rows])

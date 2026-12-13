@@ -22,7 +22,24 @@ Il croise les données publiques françaises (**API Recherche d'Entreprises / SI
   - Overpass API (OpenStreetMap) avec jointure floue (`rapidfuzz`) par nom, code postal et distance haversine.
 - **Audit Web automatisé :** vérification HTTPS, balise viewport mobile, temps de réponse, `<title>`, `<meta name="description">` et année de copyright.
 - **Scoring & Tagging :** `SANS_SITE_VERIFIE`, `SANS_SITE_PROBABLE`, `SITE_A_AMELIORER`, `SITE_INJOIGNABLE`, `NOUVELLE_CREATION`.
-- **Interface interactive :** carte Leaflet avec clustering, vue tableau triable, Kanban glisser-déposer, export CSV, générateur de maquette PNG Pillow et scripts d'approche (e-mail, SMS, appel).
+- **Interface interactive :** carte Leaflet avec clustering, vue tableau triable, Kanban glisser-déposer, recherche texte, relances dues du jour, export CSV/JSON filtré, import CSV, sauvegarde/restauration de la base, détection de doublons probables, modèle d'e-mail éditable, historique d'audit, générateur de maquette PNG Pillow et scripts d'approche (e-mail, SMS, appel).
+
+## Pipeline
+
+```mermaid
+flowchart LR
+    SIRENE[API Recherche d'Entreprises<br/>SIRENE] --> SCAN[Scan par codes NAF<br/>dans le rayon configuré]
+    OSM[OpenStreetMap<br/>Overpass] --> JOINTURE[Jointure floue rapidfuzz<br/>nom + code postal + distance]
+    SCAN --> DB[(SQLite locale<br/>data/prospects.db)]
+    JOINTURE --> DB
+    DB --> AUDIT[Audit web<br/>HTTPS, mobile, vitesse, SEO<br/>garde SSRF, cache 7 jours]
+    AUDIT --> DB
+    DB --> SCORE[Scoring d'opportunité<br/>+ tags]
+    SCORE --> UI[Interface locale<br/>Carte / Liste / Kanban]
+    UI --> APPROCHE[Messages d'approche<br/>sans LLM, modèle éditable]
+    APPROCHE --> ENVOI[Envoi SMTP verrouillé<br/>sur l'e-mail du prospect<br/>quota jour Europe/Paris]
+    UI --> EXPORT[Exports CSV/JSON filtrés<br/>import CSV, sauvegarde base]
+```
 
 ---
 
@@ -64,7 +81,13 @@ Le port n'est publié que sur `127.0.0.1` de l'hôte : gardez cette forme, ne pu
 - `POST /api/audit?limit=50` — Audite les sites web détectés
 - `GET /api/prospects` — Liste filtrable des prospects
 - `GET /api/export/csv` — Export CSV filtrable (mêmes paramètres que `/api/prospects`, cellules neutralisées contre l'injection de formule)
-- `GET /api/export/json` — Export JSON filtrable (mêmes paramètres que `/api/prospects`)
+- `GET /api/export/json` — Export JSON filtrable (mêmes paramètres que `/api/prospects`, dont `q` et `relances_dues`)
+- `GET /api/relances` — Relances dues du jour (Europe/Paris)
+- `POST /api/import/csv` — Import CSV de prospects (colonne `nom` requise, validation ligne par ligne)
+- `GET /api/backup` / `POST /api/restore` — Sauvegarde et restauration de la base SQLite (validation + copie de sécurité avant restauration)
+- `GET /api/duplicates` — Doublons probables (nom+ville, téléphone ou e-mail identiques)
+- `GET/PUT/DELETE /api/settings/email-template` — Modèle d'e-mail personnalisé (marqueurs `{nom}`, `{ville}`, `{company}`, `{salut}`, `{signature}`, `{footer}`)
+- `GET /api/prospects/{id}/audit-history` — Historique des audits et évolution du score
 
 ---
 
@@ -79,6 +102,20 @@ python -m unittest discover -s tests -v
 ## Respect des données et conformité
 
 Cet outil s'appuie sur des registres publics ouverts (SIRENE / OpenStreetMap). Si vous utilisez les fonctions d'envoi d'e-mails B2B, assurez-vous de respecter la réglementation applicable (RGPD, prospection B2B en rapport avec l'activité professionnelle, lien/mention d'opposition). Ne publiez jamais votre fichier `.env` ni votre base `data/prospects.db`.
+
+### FAQ RGPD / prospection
+
+**D'où viennent les données ?** Des registres publics ouverts : API Recherche d'Entreprises (données SIRENE) et OpenStreetMap. Aucune donnée n'est achetée ni scrapée depuis des annuaires privés.
+
+**Puis-je envoyer un e-mail de prospection à ces entreprises ?** En B2B, la prospection par e-mail est encadrée : le message doit être en rapport avec l'activité professionnelle du destinataire, identifier clairement l'expéditeur, indiquer l'origine des coordonnées et offrir un moyen simple de s'opposer (mention « Répondez STOP » incluse par défaut dans les modèles). Vérifiez la réglementation en vigueur (RGPD, code des postes et communications électroniques, recommandations CNIL) avant tout envoi ; cet outil ne remplace pas un avis juridique.
+
+**Comment gérer les oppositions ?** Passez la fiche en statut `NE_PAS_CONTACTER` : l'envoi SMTP sera alors refusé par le serveur. Conservez ce statut même après un nouvel import ou scan (les mises à jour ne l'écrasent pas).
+
+**Où sont stockées les données ?** Uniquement dans la base SQLite locale `data/prospects.db`, sur votre machine. Rien n'est envoyé à un tiers, hormis les requêtes aux API publiques (SIRENE, Overpass, géocodage) et l'audit des sites web des prospects.
+
+**Combien de temps conserver les fiches ?** Définissez votre propre durée de conservation, proportionnée à votre prospection, et purgez régulièrement les fiches sans suite (export puis suppression de la base, ou restauration d'une sauvegarde épurée).
+
+**L'outil envoie-t-il des e-mails tout seul ?** Non : chaque envoi est déclenché manuellement depuis la fiche, après confirmation, vers la seule adresse enregistrée sur la fiche, dans la limite du quota quotidien configuré.
 
 ## Licence
 

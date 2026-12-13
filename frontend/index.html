@@ -26,6 +26,7 @@
       <span class="bg-slate-800 px-2.5 py-1 rounded">Email: <b id="st-email">0</b></span>
       <span class="bg-slate-800 px-2.5 py-1 rounded">Match OSM: <b id="st-osm">0%</b></span>
       <span class="bg-slate-800 px-2.5 py-1 rounded">Mails aujourd'hui : <b id="st-emails-today">0 / 20</b></span>
+      <span class="bg-amber-900/70 px-2.5 py-1 rounded">Relances dues : <b id="st-relances">0</b></span>
     </div>
     <div class="flex gap-2 text-xs">
       <button onclick="switchTab('map')" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 rounded font-medium">Carte</button>
@@ -58,6 +59,8 @@
     </select>
     <label class="flex items-center gap-1"><input type="checkbox" id="f-phone" onchange="loadProspects()" /> Avec tél</label>
     <label class="flex items-center gap-1"><input type="checkbox" id="f-email" onchange="loadProspects()" /> Avec email</label>
+    <label class="flex items-center gap-1"><input type="checkbox" id="f-relances" onchange="loadProspects()" /> Relances dues</label>
+    <input id="f-q" type="search" placeholder="Rechercher (nom, ville, tél…)" oninput="loadProspects()" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 w-52" />
     <div class="ml-auto flex items-center gap-2">
       <select id="scan-naf-select" multiple size="1" title="Codes NAF à scanner (Ctrl+clic pour multi-sélection)" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 max-w-[220px]"></select>
       <input id="scan-naf-custom" type="text" placeholder="NAF perso (ex: 43.22A,56.10A)" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 w-44" />
@@ -68,6 +71,18 @@
     </div>
   </div>
   <div id="action-status" class="hidden px-4 py-1.5 text-xs bg-slate-900 border-b border-slate-800 text-slate-300" role="status" aria-live="polite"></div>
+
+  <!-- Outils : import, sauvegarde, doublons, modèle e-mail -->
+  <div class="bg-slate-900/50 border-b border-slate-800 px-4 py-1.5 flex flex-wrap items-center gap-2 text-xs">
+    <button onclick="document.getElementById('import-file').click()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded">Importer CSV</button>
+    <input id="import-file" type="file" accept=".csv,text/csv" class="hidden" onchange="importCsv(this)" />
+    <button onclick="downloadBackup()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded">Sauvegarder la base</button>
+    <button onclick="document.getElementById('restore-file').click()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded">Restaurer…</button>
+    <input id="restore-file" type="file" accept=".db" class="hidden" onchange="restoreBackup(this)" />
+    <button onclick="showDuplicates()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded">Doublons probables</button>
+    <button onclick="showTemplateEditor()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded">Modèle d'e-mail</button>
+  </div>
+  <div id="tools-panel" class="hidden px-4 py-3 text-xs bg-slate-900 border-b border-slate-800 max-h-72 overflow-y-auto"></div>
 
   <!-- Main Content -->
   <main class="flex-1 flex overflow-hidden relative">
@@ -206,6 +221,7 @@
       document.getElementById('st-email').innerText = d.with_email;
       document.getElementById('st-osm').innerText = d.osm_pct + '%';
       document.getElementById('st-emails-today').innerText = `${d.emails_today ?? 0} / ${d.max_daily_emails ?? 20}`;
+      document.getElementById('st-relances').innerText = d.relances_dues ?? 0;
       if (d.center && typeof d.center.lat === 'number' && typeof d.center.lon === 'number') {
         map.setView([d.center.lat, d.center.lon], 11);
         radiusCircle.setLatLng([d.center.lat, d.center.lon]);
@@ -224,8 +240,11 @@
       });
       const tag = document.getElementById('f-tag').value;
       const statut = document.getElementById('f-statut').value;
+      const q = document.getElementById('f-q').value.trim();
       if (tag) params.append('tag', tag);
       if (statut) params.append('statut', statut);
+      if (q) params.append('q', q);
+      if (document.getElementById('f-relances').checked) params.append('relances_dues', 'true');
       return params;
     }
 
@@ -377,11 +396,35 @@
           <button data-crm="j7" class="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 rounded font-medium">✅ Marquer contacté + relance J+7</button>
         </div>
         <div class="text-xs pt-2">
+          <div class="text-slate-400 font-semibold mb-1">Historique d'audit (évolution du score)</div>
+          <div id="crm-audit-history" class="space-y-1 max-h-28 overflow-y-auto text-slate-300">Chargement...</div>
+        </div>
+        <div class="text-xs pt-2">
           <div class="text-slate-400 font-semibold mb-1">Historique des contacts</div>
           <div id="crm-history" class="space-y-1 max-h-36 overflow-y-auto text-slate-300">Chargement...</div>
         </div>
       `;
       loadContactHistory(p.id);
+      loadAuditHistory(p.id);
+    }
+
+    async function loadAuditHistory(id) {
+      const box = document.getElementById('crm-audit-history');
+      if (!box) return;
+      try {
+        const r = await fetch(`/api/prospects/${id}/audit-history`);
+        const rows = await r.json();
+        if (!rows.length) {
+          box.innerHTML = '<div class="text-slate-500">Aucun audit historisé pour le moment.</div>';
+          return;
+        }
+        box.innerHTML = rows.map(h => `
+          <div class="bg-slate-950 border border-slate-800 rounded p-1.5">
+            ${escapeHtml(String(h.date).slice(0, 10))} — score <b>${escapeHtml(h.score ?? '—')}</b>/100 (${escapeHtml(h.statut || '')})
+          </div>`).join('');
+      } catch (e) {
+        box.innerHTML = '<div class="text-slate-500">Historique indisponible.</div>';
+      }
     }
     document.getElementById('sp-crm').addEventListener('click', ev => {
       const btn = ev.target.closest('[data-crm]');
@@ -607,6 +650,131 @@
         btn.disabled = false;
         btn.innerText = 'Scanner SIRENE';
       }
+    }
+
+
+    async function uploadFile(url, input, label) {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return null;
+      const form = new FormData();
+      form.append('file', file);
+      setActionStatus(label + ' en cours…');
+      const r = await apiFetch(url, { method: 'POST', body: form });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+      return d;
+    }
+
+    async function importCsv(input) {
+      try {
+        const d = await uploadFile('/api/import/csv', input, 'Import CSV');
+        if (!d) return;
+        const errs = (d.errors || []).length ? ' Erreurs : ' + d.errors.join(' ; ') : '';
+        setActionStatus(`Import terminé : ${d.imported} prospect(s) importé(s)/mis à jour.${errs}`, Boolean(errs));
+        await loadStats();
+        await loadProspects();
+      } catch (e) {
+        setActionStatus('Import CSV : échec — ' + e.message, true);
+      }
+    }
+
+    async function downloadBackup() {
+      try {
+        const r = await apiFetch('/api/backup');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const blob = await r.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'ab_prospects_backup.db';
+        a.click();
+        URL.revokeObjectURL(a.href);
+        setActionStatus('Sauvegarde téléchargée.');
+      } catch (e) {
+        setActionStatus('Sauvegarde : échec — ' + e.message, true);
+      }
+    }
+
+    async function restoreBackup(input) {
+      if (!input.files[0]) return;
+      if (!confirm('Restaurer cette sauvegarde remplacera la base actuelle (une copie de sécurité sera conservée côté serveur). Continuer ?')) {
+        input.value = '';
+        return;
+      }
+      try {
+        const d = await uploadFile('/api/restore', input, 'Restauration');
+        if (!d) return;
+        setActionStatus(`Base restaurée : ${d.prospects} prospect(s). Copie de sécurité : ${d.safety_backup || 'aucune'}.`);
+        await loadStats();
+        await loadProspects();
+      } catch (e) {
+        setActionStatus('Restauration : échec — ' + e.message, true);
+      }
+    }
+
+    function showToolsPanel(html) {
+      const panel = document.getElementById('tools-panel');
+      panel.innerHTML = html;
+      panel.classList.remove('hidden');
+    }
+
+    async function showDuplicates() {
+      try {
+        const r = await fetch('/api/duplicates');
+        const groups = await r.json();
+        if (!groups.length) {
+          showToolsPanel('<div class="text-slate-300">Aucun doublon probable détecté.</div>');
+          return;
+        }
+        showToolsPanel('<div class="font-semibold text-amber-300 mb-2">Doublons probables (' + groups.length + ' groupe(s)) — vérification manuelle, aucune fusion automatique :</div>' +
+          groups.map(g => `<div class="bg-slate-950 border border-slate-800 rounded p-2 mb-1.5">
+            <span class="text-slate-400">Même ${escapeHtml(g.reason)} :</span>
+            ${g.prospects.map(pr => `<button data-open-prospect="${escapeHtml(pr.id)}" class="underline text-emerald-300 ml-2">${escapeHtml(pr.nom)} (${escapeHtml(pr.ville || '?')}, ${escapeHtml(pr.statut_kanban)})</button>`).join('')}
+          </div>`).join(''));
+      } catch (e) {
+        setActionStatus('Doublons : échec — ' + e.message, true);
+      }
+    }
+    document.getElementById('tools-panel').addEventListener('click', ev => {
+      const btn = ev.target.closest('[data-open-prospect]');
+      if (btn) { const pr = prospectById(btn.dataset.openProspect); if (pr) openProspect(pr); }
+    });
+
+    async function showTemplateEditor() {
+      const r = await fetch('/api/settings/email-template');
+      const tpl = await r.json().catch(() => ({subject: '', body: ''}));
+      showToolsPanel(`
+        <div class="font-semibold text-emerald-300 mb-1">Modèle d'e-mail personnalisé</div>
+        <div class="text-slate-400 mb-2">Marqueurs disponibles : {nom} {ville} {company} {base_city} {salut} {signature} {footer}. Laisser le corps vide et enregistrer via « Réinitialiser » pour revenir aux modèles intégrés. La signature et la mention d'opposition sont ajoutées automatiquement si {signature} est absent.</div>
+        <input id="tpl-subject" type="text" placeholder="Objet (ex : {nom} — votre visibilité à {ville})" value="${escapeHtml(tpl.subject || '')}" class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 mb-2" />
+        <textarea id="tpl-body" rows="7" placeholder="{salut},\n…" class="w-full bg-slate-950 border border-slate-800 rounded p-2">${escapeHtml(tpl.body || '')}</textarea>
+        <div class="flex gap-2 mt-2">
+          <button onclick="saveTemplate()" class="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 rounded font-medium">Enregistrer le modèle</button>
+          <button onclick="resetTemplate()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded">Réinitialiser</button>
+          <button onclick="document.getElementById('tools-panel').classList.add('hidden')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded">Fermer</button>
+        </div>`);
+    }
+
+    async function saveTemplate() {
+      const subject = document.getElementById('tpl-subject').value;
+      const body = document.getElementById('tpl-body').value;
+      const r = await apiFetch('/api/settings/email-template', {
+        method: 'PUT',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({subject, body})
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { setActionStatus('Modèle : échec — ' + (d.detail || r.status), true); return; }
+      setActionStatus('Modèle d\'e-mail enregistré.');
+      if (currentProspect) loadOutreach(currentProspect.id);
+    }
+
+    async function resetTemplate() {
+      const r = await apiFetch('/api/settings/email-template', { method: 'DELETE' });
+      if (!r.ok) { setActionStatus('Réinitialisation : échec HTTP ' + r.status, true); return; }
+      setActionStatus('Modèle personnalisé supprimé, retour aux modèles intégrés.');
+      showTemplateEditor();
+      if (currentProspect) loadOutreach(currentProspect.id);
     }
 
     loadConfig();

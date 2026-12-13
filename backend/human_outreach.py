@@ -155,7 +155,7 @@ TEMPLATES: dict[str, list[str]] = {
 }
 
 
-def generate_outreach(prospect: dict[str, Any], variant_idx: Optional[int] = None) -> dict[str, Any]:
+def generate_outreach(prospect: dict[str, Any], variant_idx: Optional[int] = None, custom_template: Optional[dict[str, str]] = None) -> dict[str, Any]:
     """Génère email, SMS/WhatsApp et script d'appel 30s sans LLM pour A.B SOLUTIONS."""
     raw_tags = prospect.get("tags") or "[]"
     tags = json.loads(raw_tags) if isinstance(raw_tags, str) else raw_tags
@@ -208,6 +208,26 @@ def generate_outreach(prospect: dict[str, Any], variant_idx: Optional[int] = Non
     )
     sms_body = f"{body}\n\n{SIGNATURE}"
     subject = f"{nom} — Visibilité locale SEO + GEO ({ville})"
+
+    if custom_template and (custom_template.get("body") or "").strip():
+        # Modèle éditable dans l'interface : seuls les marqueurs connus sont remplacés.
+        placeholders = {
+            "{nom}": nom, "{ville}": ville, "{company}": COMPANY_NAME,
+            "{base_city}": COMPANY_CITY, "{salut}": salut,
+            "{signature}": SIGNATURE, "{footer}": B2B_FOOTER,
+        }
+
+        def _fill(text: str) -> str:
+            for key, value in placeholders.items():
+                text = text.replace(key, value)
+            return text
+
+        email_body = _fill(custom_template["body"])
+        if "{signature}" not in custom_template["body"]:
+            email_body += f"\n\n{SIGNATURE}\n\n---\n{B2B_FOOTER}"
+        if (custom_template.get("subject") or "").strip():
+            subject = _fill(custom_template["subject"])
+        primary_tag = "MODELE_PERSO"
 
     phone_script = {
         "accroche": (
