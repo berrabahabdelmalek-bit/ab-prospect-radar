@@ -14,11 +14,15 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from backend.config import (
+    ALL_NAF_CODES,
     BASE_DIR,
     CENTER_LAT,
     CENTER_LON,
+    COMPANY_CITY,
     KANBAN_STATUSES,
     MAX_DAILY_EMAILS,
+    NAF_CODES_EXTENDED,
+    NAF_CODES_PRIMARY,
     RADIUS_KM,
     REPLY_TO_EMAIL,
     SENDER_NAME,
@@ -66,6 +70,18 @@ def serve_index() -> str:
     if not FRONTEND_PATH.exists():
         return "<h1>frontend/index.html introuvable</h1>"
     return FRONTEND_PATH.read_text(encoding="utf-8")
+
+
+@app.get("/api/config")
+def get_config() -> dict[str, Any]:
+    """Retourne la configuration publique (zone et codes NAF disponibles)."""
+    return {
+        "city": COMPANY_CITY,
+        "center": {"lat": CENTER_LAT, "lon": CENTER_LON, "radius_km": RADIUS_KM},
+        "naf_primary": NAF_CODES_PRIMARY,
+        "naf_extended": NAF_CODES_EXTENDED,
+        "all_naf": ALL_NAF_CODES,
+    }
 
 
 @app.get("/api/stats")
@@ -323,8 +339,12 @@ def send_prospect_email(prospect_id: int, payload: SendEmailBody) -> dict[str, A
 
 
 @app.post("/api/scan/sirene")
-async def trigger_sirene_scan(max_pages: Optional[int] = Query(None)) -> dict[str, Any]:
-    return await scan_sirene(max_pages_per_naf=max_pages)
+async def trigger_sirene_scan(
+    max_pages: Optional[int] = Query(None),
+    naf_codes: Optional[str] = Query(None, description="Codes NAF séparés par des virgules (ex: 43.22A,43.21A)"),
+) -> dict[str, Any]:
+    codes = [c.strip().upper() for c in naf_codes.split(",") if c.strip()] if naf_codes else None
+    return await scan_sirene(naf_codes=codes, max_pages_per_naf=max_pages)
 
 
 @app.post("/api/scan/overpass")

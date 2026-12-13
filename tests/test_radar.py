@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 _TMP = tempfile.TemporaryDirectory()
 os.environ.setdefault("COMPANY_NAME", "Agence Test")
@@ -87,6 +88,19 @@ class TestProspectRadar(unittest.TestCase):
         data = json_resp.json()
         self.assertEqual(data["count"], 1)
         self.assertEqual(data["prospects"][0]["statut_kanban"], "RDV")
+
+    def test_config_and_custom_naf_scan(self) -> None:
+        client = TestClient(main.app)
+        cfg = client.get("/api/config")
+        self.assertEqual(cfg.status_code, 200)
+        body = cfg.json()
+        self.assertIn("43.22A", body["all_naf"])
+        self.assertIn("center", body)
+
+        with patch("backend.main.scan_sirene", new=AsyncMock(return_value={"fetched": 2, "inserted": 1})) as m:
+            resp = client.post("/api/scan/sirene?naf_codes=43.22A, 43.21a")
+            self.assertEqual(resp.status_code, 200)
+            m.assert_awaited_once_with(naf_codes=["43.22A", "43.21A"], max_pages_per_naf=None)
 
 
 if __name__ == "__main__":

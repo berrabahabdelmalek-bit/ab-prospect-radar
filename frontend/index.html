@@ -30,6 +30,7 @@
       <button onclick="switchTab('global')" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded font-medium">📋 Vue Globale</button>
       <button onclick="switchTab('kanban')" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded font-medium">Kanban</button>
       <a href="/api/export/csv" class="px-3 py-1.5 bg-sky-700 hover:bg-sky-600 rounded font-medium">Export CSV</a>
+      <a href="/api/export/json" class="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-600 rounded font-medium">Export JSON</a>
     </div>
   </header>
 
@@ -55,6 +56,11 @@
     </select>
     <label class="flex items-center gap-1"><input type="checkbox" id="f-phone" onchange="loadProspects()" /> Avec tél</label>
     <label class="flex items-center gap-1"><input type="checkbox" id="f-email" onchange="loadProspects()" /> Avec email</label>
+    <div class="ml-auto flex items-center gap-2">
+      <select id="scan-naf-select" multiple size="1" title="Codes NAF à scanner (Ctrl+clic pour multi-sélection)" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 max-w-[220px]"></select>
+      <input id="scan-naf-custom" type="text" placeholder="NAF perso (ex: 43.22A,56.10A)" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 w-44" />
+      <button id="btn-scan-sirene" onclick="runSireneScan()" class="px-3 py-1 bg-emerald-700 hover:bg-emerald-600 rounded font-medium">Scanner SIRENE</button>
+    </div>
   </div>
 
   <!-- Main Content -->
@@ -427,6 +433,43 @@
       loadProspects();
     }
 
+    async function loadConfig() {
+      try {
+        const r = await fetch('/api/config');
+        if (!r.ok) return;
+        const cfg = await r.json();
+        const sel = document.getElementById('scan-naf-select');
+        if (sel && cfg.all_naf) {
+          sel.innerHTML = Object.entries(cfg.all_naf)
+            .map(([code, label]) => `<option value="${code}">${code} — ${label}</option>`)
+            .join('');
+        }
+      } catch (e) {}
+    }
+
+    async function runSireneScan() {
+      const btn = document.getElementById('btn-scan-sirene');
+      const sel = document.getElementById('scan-naf-select');
+      const custom = (document.getElementById('scan-naf-custom').value || '').trim();
+      const selected = Array.from(sel.selectedOptions).map(o => o.value);
+      const customCodes = custom ? custom.split(',').map(s => s.trim()).filter(Boolean) : [];
+      const allCodes = [...new Set([...selected, ...customCodes])];
+      const url = allCodes.length ? `/api/scan/sirene?naf_codes=${encodeURIComponent(allCodes.join(','))}` : '/api/scan/sirene';
+      btn.disabled = true;
+      btn.innerText = 'Scan en cours...';
+      try {
+        const r = await fetch(url, { method: 'POST' });
+        const d = await r.json();
+        alert(`Scan SIRENE terminé : ${d.fetched ?? 0} récupérés, ${d.inserted ?? 0} insérés.`);
+        await loadStats();
+        await loadProspects();
+      } finally {
+        btn.disabled = false;
+        btn.innerText = 'Scanner SIRENE';
+      }
+    }
+
+    loadConfig();
     loadStats();
     loadProspects();
   </script>
