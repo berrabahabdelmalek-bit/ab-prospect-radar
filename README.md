@@ -1,5 +1,10 @@
 # AB Prospect Radar
 
+[![CI](https://github.com/berrabahabdelmalek-bit/ab-prospect-radar/actions/workflows/ci.yml/badge.svg)](https://github.com/berrabahabdelmalek-bit/ab-prospect-radar/actions/workflows/ci.yml)
+[![Licence MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
+[![Release](https://img.shields.io/github/v/release/berrabahabdelmalek-bit/ab-prospect-radar)](https://github.com/berrabahabdelmalek-bit/ab-prospect-radar/releases)
+
 > **Langue :** Français | [English](README.en.md)
 
 Outil local de **prospection commerciale B2B géolocalisée** pour freelances, agences web et consultants SEO.
@@ -40,7 +45,7 @@ Ouvrez ensuite `http://127.0.0.1:8001`.
 - `POST /api/scan/overpass` — Lance la collecte OpenStreetMap et fusionne avec SIRENE
 - `POST /api/audit?limit=50` — Audite les sites web détectés
 - `GET /api/prospects` — Liste filtrable des prospects
-- `GET /api/export/csv` — Export CSV complet
+- `GET /api/export/csv` — Export CSV filtrable (mêmes paramètres que `/api/prospects`, cellules neutralisées contre l'injection de formule)
 - `GET /api/export/json` — Export JSON filtrable (mêmes paramètres que `/api/prospects`)
 
 ---
@@ -60,3 +65,12 @@ Cet outil s'appuie sur des registres publics ouverts (SIRENE / OpenStreetMap). S
 ## Licence
 
 [MIT](LICENSE)
+
+---
+
+## Projets AB Solutions
+
+- [AB Prospect Radar](https://github.com/berrabahabdelmalek-bit/ab-prospect-radar) — prospection locale SIRENE + OpenStreetMap (ce dépôt)
+- [AB Motion Studio](https://github.com/berrabahabdelmalek-bit/ab-motion-studio) — création de vidéos courtes par code
+- [AB Solutions Templates](https://github.com/berrabahabdelmalek-bit/ab-solutions-templates) — templates de sites vitrines pour artisans et TPE
+- Site : [absolutionsweb.fr](https://absolutionsweb.fr)

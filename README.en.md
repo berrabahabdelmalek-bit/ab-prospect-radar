@@ -1,5 +1,10 @@
 # AB Prospect Radar
 
+[![CI](https://github.com/berrabahabdelmalek-bit/ab-prospect-radar/actions/workflows/ci.yml/badge.svg)](https://github.com/berrabahabdelmalek-bit/ab-prospect-radar/actions/workflows/ci.yml)
+[![Licence MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
+[![Release](https://img.shields.io/github/v/release/berrabahabdelmalek-bit/ab-prospect-radar)](https://github.com/berrabahabdelmalek-bit/ab-prospect-radar/releases)
+
 > **Language:** English | [Français](README.md)
 
 A local **geolocated B2B prospecting tool** for web agencies, freelancers, and SEO consultants.
@@ -63,3 +68,12 @@ This tool queries public open registries (SIRENE / OpenStreetMap). If you use th
 ## License
 
 [MIT](LICENSE)
+
+---
+
+## AB Solutions projects
+
+- [AB Prospect Radar](https://github.com/berrabahabdelmalek-bit/ab-prospect-radar) — local prospecting with SIRENE + OpenStreetMap (this repository)
+- [AB Motion Studio](https://github.com/berrabahabdelmalek-bit/ab-motion-studio) — code-driven short video creation
+- [AB Solutions Templates](https://github.com/berrabahabdelmalek-bit/ab-solutions-templates) — showcase website templates for tradespeople and small businesses
+- Website: [absolutionsweb.fr](https://absolutionsweb.fr)

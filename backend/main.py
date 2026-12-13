@@ -394,23 +394,46 @@ async def reverse_geocode_missing(limit: int = Query(50)) -> dict[str, Any]:
     return {"checked": len(rows), "updated": updated}
 
 
-@app.get("/api/export/csv")
-def export_csv() -> StreamingResponse:
-    conn = get_connection()
-    rows = conn.execute("SELECT * FROM prospects ORDER BY distance_km ASC").fetchall()
-    conn.close()
+def csv_safe(value: Any) -> Any:
+    """Neutralise l'injection de formule CSV (cellules commençant par =, +, -, @)."""
+    if isinstance(value, str) and value.lstrip()[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
+
+@app.get("/api/export/csv")
+def export_csv(
+    max_dist: float = Query(30.0),
+    naf: Optional[str] = Query(None),
+    tag: Optional[str] = Query(None),
+    statut: Optional[str] = Query(None),
+    has_phone: bool = Query(False),
+    has_email: bool = Query(False),
+    max_audit_score: Optional[int] = Query(None),
+    limit: int = Query(500),
+) -> StreamingResponse:
+    """Exporte en CSV les prospects correspondant aux filtres courants (mêmes paramètres que /api/prospects)."""
+    items = list_prospects(
+        max_dist=max_dist,
+        naf=naf,
+        tag=tag,
+        statut=statut,
+        has_phone=has_phone,
+        has_email=has_email,
+        max_audit_score=max_audit_score,
+        limit=limit,
+    )
     output = io.StringIO()
     output.write("\ufeff")  # UTF-8 BOM pour Excel FR
     writer = csv.writer(output, delimiter=";")
     writer.writerow(["ID", "SIRET", "Nom", "Secteur", "Ville", "Distance_km", "Telephone", "Email", "Site_Web", "Score_Audit", "Tags", "Statut"])
-    for r in rows:
-        writer.writerow([
+    for r in items:
+        writer.writerow([csv_safe(v) for v in [
             r["id"], r["siret"] or "", r["nom"], r["secteur"] or "", r["ville"] or "",
-            r["distance_km"] or "", r["telephone"] or "", r["email"] or "",
+            r["distance_km"] if r["distance_km"] is not None else "", r["telephone"] or "", r["email"] or "",
             r["site_web"] or "", r["audit_score"] if r["audit_score"] is not None else "",
             r["tags"], r["statut_kanban"],
-        ])
+        ]])
     output.seek(0)
     return StreamingResponse(
         iter([output.getvalue()]),

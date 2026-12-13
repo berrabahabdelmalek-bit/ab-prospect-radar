@@ -29,8 +29,8 @@
       <button onclick="switchTab('map')" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 rounded font-medium">Carte</button>
       <button onclick="switchTab('global')" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded font-medium">📋 Vue Globale</button>
       <button onclick="switchTab('kanban')" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded font-medium">Kanban</button>
-      <a href="/api/export/csv" class="px-3 py-1.5 bg-sky-700 hover:bg-sky-600 rounded font-medium">Export CSV</a>
-      <a href="/api/export/json" class="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-600 rounded font-medium">Export JSON</a>
+      <button onclick="exportFiltered('csv')" class="px-3 py-1.5 bg-sky-700 hover:bg-sky-600 rounded font-medium" title="Exporte la sélection filtrée affichée">Export CSV</button>
+      <button onclick="exportFiltered('json')" class="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-600 rounded font-medium" title="Exporte la sélection filtrée affichée">Export JSON</button>
     </div>
   </header>
 
@@ -60,8 +60,12 @@
       <select id="scan-naf-select" multiple size="1" title="Codes NAF à scanner (Ctrl+clic pour multi-sélection)" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 max-w-[220px]"></select>
       <input id="scan-naf-custom" type="text" placeholder="NAF perso (ex: 43.22A,56.10A)" class="bg-slate-800 border border-slate-700 rounded px-2 py-1 w-44" />
       <button id="btn-scan-sirene" onclick="runSireneScan()" class="px-3 py-1 bg-emerald-700 hover:bg-emerald-600 rounded font-medium">Scanner SIRENE</button>
+      <button id="btn-scan-osm" onclick="runAction('btn-scan-osm', 'Scanner OSM', '/api/scan/overpass', d => `Scan OSM terminé : ${d.osm_elements ?? 0} éléments OSM, ${d.merged ?? 0} fusionnés, ${d.osm_only ?? 0} nouveaux, ${d.to_confirm ?? 0} à confirmer.`)" class="px-3 py-1 bg-teal-700 hover:bg-teal-600 rounded font-medium">Scanner OSM</button>
+      <button id="btn-audit" onclick="runAction('btn-audit', 'Auditer les sites', '/api/audit?limit=50', d => `Audit terminé : ${d.audited ?? 0} site(s) audité(s).`)" class="px-3 py-1 bg-amber-700 hover:bg-amber-600 rounded font-medium">Auditer les sites</button>
+      <button id="btn-geocode" onclick="runAction('btn-geocode', 'Compléter villes', '/api/geocode/reverse?limit=50', d => `Géocodage terminé : ${d.updated ?? 0} ville(s) complétée(s) sur ${d.checked ?? 0} vérifiée(s).`)" class="px-3 py-1 bg-violet-700 hover:bg-violet-600 rounded font-medium">Compléter villes</button>
     </div>
   </div>
+  <div id="action-status" class="hidden px-4 py-1.5 text-xs bg-slate-900 border-b border-slate-800 text-slate-300" role="status" aria-live="polite"></div>
 
   <!-- Main Content -->
   <main class="flex-1 flex overflow-hidden relative">
@@ -176,7 +180,7 @@
       }
     }
 
-    async function loadProspects() {
+    function currentFilterParams() {
       const params = new URLSearchParams({
         max_dist: document.getElementById('f-dist').value,
         has_phone: document.getElementById('f-phone').checked,
@@ -186,6 +190,45 @@
       const statut = document.getElementById('f-statut').value;
       if (tag) params.append('tag', tag);
       if (statut) params.append('statut', statut);
+      return params;
+    }
+
+    function exportFiltered(format) {
+      // L'export reprend exactement les filtres affichés dans l'interface.
+      window.location.href = `/api/export/${format}?` + currentFilterParams().toString();
+    }
+
+    function setActionStatus(msg, isError = false) {
+      const box = document.getElementById('action-status');
+      box.textContent = msg;
+      box.classList.remove('hidden');
+      box.classList.toggle('text-red-300', isError);
+      box.classList.toggle('text-slate-300', !isError);
+    }
+
+    async function runAction(btnId, label, url, describe) {
+      const btn = document.getElementById(btnId);
+      const original = btn.innerText;
+      btn.disabled = true;
+      btn.innerText = label + '…';
+      setActionStatus(label + ' en cours, merci de patienter…');
+      try {
+        const r = await fetch(url, { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+        setActionStatus(describe(d));
+        await loadStats();
+        await loadProspects();
+      } catch (e) {
+        setActionStatus(label + ' : échec — ' + e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.innerText = original;
+      }
+    }
+
+    async function loadProspects() {
+      const params = currentFilterParams();
 
       const r = await fetch('/api/prospects?' + params.toString());
       allProspects = await r.json();
@@ -457,12 +500,16 @@
       const url = allCodes.length ? `/api/scan/sirene?naf_codes=${encodeURIComponent(allCodes.join(','))}` : '/api/scan/sirene';
       btn.disabled = true;
       btn.innerText = 'Scan en cours...';
+      setActionStatus('Scan SIRENE en cours, merci de patienter…');
       try {
         const r = await fetch(url, { method: 'POST' });
-        const d = await r.json();
-        alert(`Scan SIRENE terminé : ${d.fetched ?? 0} récupérés, ${d.inserted ?? 0} insérés.`);
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+        setActionStatus(`Scan SIRENE terminé : ${d.fetched ?? 0} récupérés, ${d.inserted ?? 0} insérés.`);
         await loadStats();
         await loadProspects();
+      } catch (e) {
+        setActionStatus('Scan SIRENE : échec — ' + e.message, true);
       } finally {
         btn.disabled = false;
         btn.innerText = 'Scanner SIRENE';
