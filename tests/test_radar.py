@@ -13,7 +13,9 @@ os.environ.setdefault("COMPANY_CITY", "Lyon")
 os.environ.setdefault("COMPANY_WEBSITE", "https://exemple.fr")
 os.environ.setdefault("COMPANY_EMAIL", "contact@exemple.fr")
 
-from backend import config, database  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from backend import config, database, main, seed_demo  # noqa: E402
 from backend.human_outreach import generate_outreach  # noqa: E402
 from backend.mockup_generator import generate_mockup_png  # noqa: E402
 from backend.prospect_scanner import clean_website, haversine_km, normalize_name  # noqa: E402
@@ -66,6 +68,20 @@ class TestProspectRadar(unittest.TestCase):
         png_bytes, filename = generate_mockup_png(row)
         self.assertTrue(png_bytes.startswith(b"\x89PNG"))
         self.assertTrue(filename.endswith(".png"))
+
+    def test_seed_demo_and_api_routes(self) -> None:
+        inserted = seed_demo.seed()
+        self.assertEqual(inserted, 6)
+        client = TestClient(main.app)
+        stats = client.get("/api/stats")
+        self.assertEqual(stats.status_code, 200)
+        self.assertGreaterEqual(stats.json()["total"], 6)
+        prospects = client.get("/api/prospects")
+        self.assertEqual(prospects.status_code, 200)
+        self.assertGreaterEqual(len(prospects.json()), 6)
+        csv_resp = client.get("/api/export/csv")
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertIn("Menuiserie du", csv_resp.text)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,10 @@
+name: Proposition d'amélioration
+description: Proposer une fonctionnalité ou un nouveau critère d'audit
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Amélioration proposée
+    validations:
+      required: true

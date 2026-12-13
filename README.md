@@ -4,6 +4,8 @@ Outil local de **prospection commerciale B2B géolocalisée** pour freelances, a
 
 Il croise les données publiques françaises (**API Recherche d'Entreprises / SIRENE**) et **OpenStreetMap (Overpass)**, réalise un **audit technique automatisé** des sites web trouvés, calcule un score d'opportunité et propose un tableau de bord **Carte + Liste + Kanban + Générateur de maquette PNG + Messages d'approche sans LLM**.
 
+![Vue Kanban avec données de démonstration](docs/preview_kanban.png)
+
 ---
 
 ## Fonctionnalités
@@ -22,6 +24,8 @@ Il croise les données publiques françaises (**API Recherche d'Entreprises / SI
 ```bash
 pip install -r requirements.txt
 cp .env.example .env
+# Optionnel : charger 6 fiches fictives de démonstration pour tester l'interface immédiatement
+python -m backend.seed_demo
 # Éditez .env pour définir votre ville (CENTER_LAT / CENTER_LON), vos coordonnées et votre SMTP
 uvicorn backend.main:app --host 127.0.0.1 --port 8001
 ```
