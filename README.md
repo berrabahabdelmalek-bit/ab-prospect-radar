@@ -39,6 +39,24 @@ uvicorn backend.main:app --host 127.0.0.1 --port 8001
 
 Ouvrez ensuite `http://127.0.0.1:8001`.
 
+> ⚠️ **Ne pas exposer ce serveur sur Internet ni sur un réseau non maîtrisé.**
+> L'outil est conçu pour un usage local (`127.0.0.1`) : sans protection, quiconque
+> atteint le port peut consulter, modifier et exporter vos prospects et déclencher
+> des scans, audits et envois d'e-mails. Si vous devez y accéder depuis une autre
+> machine de confiance, définissez un jeton local dans `.env` (`RADAR_TOKEN=...`) :
+> il sera alors exigé (en-tête `X-Radar-Token`, demandé une fois par l'interface)
+> sur toutes les routes mutantes. L'envoi d'e-mail reste dans tous les cas verrouillé
+> sur l'adresse enregistrée sur la fiche prospect.
+
+### Docker (optionnel)
+
+```bash
+docker build -t ab-prospect-radar .
+docker run --rm -p 127.0.0.1:8001:8001 -v "$PWD/data:/app/data" --env-file .env ab-prospect-radar
+```
+
+Le port n'est publié que sur `127.0.0.1` de l'hôte : gardez cette forme, ne publiez pas `8001:8001` sans jeton ni reverse-proxy authentifié.
+
 ### Endpoints principaux
 
 - `POST /api/scan/sirene` — Lance la collecte SIRENE sur la zone configurée

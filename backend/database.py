@@ -91,6 +91,14 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_prospects_statut ON prospects(statut_kanban);
             """
         )
+        # Migration douce : clé d'idempotence des envois e-mail (anti double-envoi)
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(contacts_log)").fetchall()]
+        if "idempotency_key" not in cols:
+            conn.execute("ALTER TABLE contacts_log ADD COLUMN idempotency_key TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_idempotency "
+            "ON contacts_log(idempotency_key) WHERE idempotency_key IS NOT NULL"
+        )
         conn.commit()
     finally:
         conn.close()

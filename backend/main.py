@@ -1,15 +1,19 @@
 """API FastAPI principale de AB_Prospect_Radar (port 8001)."""
 
 import csv
+import hmac
 import io
 import json
+import logging
 import smtplib
-from datetime import datetime, timedelta, timezone
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import datetime, time, timedelta, timezone
 from email.message import EmailMessage
-from pathlib import Path
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
+from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
@@ -24,6 +28,7 @@ from backend.config import (
     NAF_CODES_EXTENDED,
     NAF_CODES_PRIMARY,
     RADIUS_KM,
+    RADAR_TOKEN,
     REPLY_TO_EMAIL,
     SENDER_NAME,
     SMTP_APP_PASSWORD,
@@ -35,13 +40,46 @@ from backend.mockup_generator import generate_mockup_png
 from backend.prospect_scanner import clean_website, scan_overpass, scan_sirene
 from backend.web_auditor import audit_prospects
 
-app = FastAPI(title="AB_Prospect_Radar", version="1.0.0")
+logger = logging.getLogger("ab_prospect_radar")
+PARIS_TZ = ZoneInfo("Europe/Paris")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    init_db()
+    yield
+
+
+app = FastAPI(title="AB_Prospect_Radar", version="0.2.0", lifespan=lifespan)
 FRONTEND_PATH = BASE_DIR / "frontend" / "index.html"
 
 
-@app.on_event("startup")
-def on_startup() -> None:
-    init_db()
+def require_token(request: Request) -> None:
+    """Exige le jeton local sur les routes mutantes si RADAR_TOKEN est défini."""
+    if not RADAR_TOKEN:
+        return
+    provided = request.headers.get("x-radar-token") or ""
+    auth = request.headers.get("authorization") or ""
+    if not provided and auth.lower().startswith("bearer "):
+        provided = auth[7:].strip()
+    if not hmac.compare_digest(provided, RADAR_TOKEN):
+        raise HTTPException(status_code=401, detail="Jeton local requis (en-tête X-Radar-Token)")
+
+
+def paris_today() -> str:
+    """Date du jour en Europe/Paris (AAAA-MM-JJ)."""
+    return datetime.now(PARIS_TZ).strftime("%Y-%m-%d")
+
+
+def emails_sent_today(conn: sqlite3.Connection) -> int:
+    """Nombre d'e-mails envoyés sur le jour calendaire Europe/Paris (dates stockées en UTC)."""
+    start_local = datetime.combine(datetime.now(PARIS_TZ).date(), time.min, tzinfo=PARIS_TZ)
+    start_utc = start_local.astimezone(timezone.utc).isoformat(timespec="seconds")
+    end_utc = (start_local + timedelta(days=1)).astimezone(timezone.utc).isoformat(timespec="seconds")
+    return conn.execute(
+        "SELECT COUNT(*) FROM contacts_log WHERE canal = 'email' AND date >= ? AND date < ?",
+        (start_utc, end_utc),
+    ).fetchone()[0]
 
 
 def _priority_score(row: Any) -> float:
@@ -92,11 +130,7 @@ def get_stats() -> dict[str, Any]:
     with_email = conn.execute("SELECT COUNT(*) FROM prospects WHERE email IS NOT NULL AND email != ''").fetchone()[0]
     osm_matched = conn.execute("SELECT COUNT(*) FROM prospects WHERE source IN ('osm', 'les deux')").fetchone()[0]
     rows = conn.execute("SELECT tags FROM prospects").fetchall()
-    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    emails_today = conn.execute(
-        "SELECT COUNT(*) FROM contacts_log WHERE canal = 'email' AND date LIKE ?",
-        (f"{today_prefix}%",),
-    ).fetchone()[0]
+    emails_today = emails_sent_today(conn)
     tag_counts: dict[str, int] = {}
     for r in rows:
         for t in json.loads(r["tags"] or "[]"):
@@ -123,7 +157,7 @@ def list_prospects(
     has_phone: bool = Query(False),
     has_email: bool = Query(False),
     max_audit_score: Optional[int] = Query(None),
-    limit: int = Query(500),
+    limit: int = Query(500, ge=1, le=2000),
 ) -> list[dict[str, Any]]:
     conn = get_connection()
     query = "SELECT * FROM prospects WHERE (distance_km IS NULL OR distance_km <= ?)"
@@ -179,7 +213,7 @@ class UpdateProspectBody(BaseModel):
     email: Optional[str] = None
 
 
-@app.patch("/api/prospects/{prospect_id}")
+@app.patch("/api/prospects/{prospect_id}", dependencies=[Depends(require_token)])
 def update_prospect(prospect_id: int, body: UpdateProspectBody) -> dict[str, Any]:
     conn = get_connection()
     row = conn.execute("SELECT * FROM prospects WHERE id = ?", (prospect_id,)).fetchone()
@@ -238,7 +272,7 @@ class ContactLogBody(BaseModel):
     resultat: str = ""
 
 
-@app.post("/api/prospects/{prospect_id}/contacts")
+@app.post("/api/prospects/{prospect_id}/contacts", dependencies=[Depends(require_token)])
 def add_contact_log(prospect_id: int, body: ContactLogBody) -> dict[str, Any]:
     conn = get_connection()
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -264,6 +298,7 @@ class SendEmailBody(BaseModel):
     to_email: str
     subject: str
     body: str
+    idempotency_key: Optional[str] = None
 
 
 @app.get("/api/prospects/{prospect_id}/mockup")
@@ -281,11 +316,12 @@ def get_prospect_mockup(prospect_id: int) -> Response:
     )
 
 
-@app.post("/api/prospects/{prospect_id}/send-email")
-def send_prospect_email(prospect_id: int, payload: SendEmailBody) -> dict[str, Any]:
-    if not SMTP_EMAIL or not SMTP_APP_PASSWORD:
-        raise HTTPException(status_code=400, detail="SMTP_EMAIL ou SMTP_APP_PASSWORD non configuré dans .env")
-
+@app.post("/api/prospects/{prospect_id}/send-email", dependencies=[Depends(require_token)])
+def send_prospect_email(
+    prospect_id: int,
+    payload: SendEmailBody,
+    idempotency_key_header: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> dict[str, Any]:
     conn = get_connection()
     row = conn.execute("SELECT * FROM prospects WHERE id = ?", (prospect_id,)).fetchone()
     if not row:
@@ -294,20 +330,38 @@ def send_prospect_email(prospect_id: int, payload: SendEmailBody) -> dict[str, A
     if row["statut_kanban"] == "NE_PAS_CONTACTER":
         conn.close()
         raise HTTPException(status_code=403, detail="Prospect en statut NE_PAS_CONTACTER")
+    # Verrou anti-relais : on n'écrit qu'à l'adresse enregistrée sur la fiche prospect.
+    prospect_email = (row["email"] or "").strip()
+    if not prospect_email:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Aucun e-mail enregistré sur la fiche prospect")
+    if payload.to_email.strip().lower() != prospect_email.lower():
+        conn.close()
+        raise HTTPException(status_code=403, detail="Destinataire refusé : l'envoi est verrouillé sur l'e-mail du prospect")
 
-    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    sent_today = conn.execute(
-        "SELECT COUNT(*) FROM contacts_log WHERE canal = 'email' AND date LIKE ?",
-        (f"{today_prefix}%",),
-    ).fetchone()[0]
+    idem_key = (payload.idempotency_key or idempotency_key_header or "").strip()[:200] or None
+    if idem_key:
+        already = conn.execute(
+            "SELECT id FROM contacts_log WHERE idempotency_key = ?", (idem_key,)
+        ).fetchone()
+        if already:
+            conn.close()
+            return {"status": "already_sent", "statut_kanban": row["statut_kanban"],
+                    "date_relance": row["date_relance"], "emails_today": None}
+
+    sent_today = emails_sent_today(conn)
     if sent_today >= MAX_DAILY_EMAILS:
         conn.close()
         raise HTTPException(status_code=429, detail=f"Limite quotidienne atteinte ({MAX_DAILY_EMAILS} mails/jour)")
 
+    if not SMTP_EMAIL or not SMTP_APP_PASSWORD:
+        conn.close()
+        raise HTTPException(status_code=400, detail="SMTP_EMAIL ou SMTP_APP_PASSWORD non configuré dans .env")
+
     msg = EmailMessage()
     msg["Subject"] = payload.subject
     msg["From"] = f"{SENDER_NAME} <{SMTP_EMAIL}>"
-    msg["To"] = payload.to_email.strip()
+    msg["To"] = prospect_email
     msg["Reply-To"] = REPLY_TO_EMAIL or SMTP_EMAIL
     msg.set_content(payload.body)
     png_bytes, filename = generate_mockup_png(dict(row))
@@ -317,18 +371,26 @@ def send_prospect_email(prospect_id: int, payload: SendEmailBody) -> dict[str, A
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as server:
             server.login(SMTP_EMAIL, SMTP_APP_PASSWORD)
             server.send_message(msg)
-    except Exception as exc:
+    except Exception:
+        logger.exception("Échec d'envoi SMTP pour le prospect %s", prospect_id)
         conn.close()
-        raise HTTPException(status_code=500, detail=f"Erreur SMTP : {exc}")
+        raise HTTPException(status_code=502, detail="Échec d'envoi SMTP (détail dans les logs serveur)")
 
     now = datetime.now(timezone.utc)
     now_iso = now.isoformat(timespec="seconds")
-    relance_j7 = (now + timedelta(days=7)).strftime("%Y-%m-%d")
+    relance_j7 = (datetime.now(PARIS_TZ) + timedelta(days=7)).strftime("%Y-%m-%d")
 
-    conn.execute(
-        "INSERT INTO contacts_log (prospect_id, date, canal, message, resultat) VALUES (?, ?, 'email', ?, 'Envoyé via SMTP')",
-        (prospect_id, now_iso, payload.body),
-    )
+    try:
+        conn.execute(
+            "INSERT INTO contacts_log (prospect_id, date, canal, message, resultat, idempotency_key) "
+            "VALUES (?, ?, 'email', ?, 'Envoyé via SMTP', ?)",
+            (prospect_id, now_iso, payload.body, idem_key),
+        )
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        conn.close()
+        return {"status": "already_sent", "statut_kanban": "CONTACTE",
+                "date_relance": relance_j7, "emails_today": sent_today}
     conn.execute(
         "UPDATE prospects SET statut_kanban = 'CONTACTE', date_relance = ?, date_maj = ? WHERE id = ?",
         (relance_j7, now_iso, prospect_id),
@@ -338,28 +400,28 @@ def send_prospect_email(prospect_id: int, payload: SendEmailBody) -> dict[str, A
     return {"status": "sent", "statut_kanban": "CONTACTE", "date_relance": relance_j7, "emails_today": sent_today + 1}
 
 
-@app.post("/api/scan/sirene")
+@app.post("/api/scan/sirene", dependencies=[Depends(require_token)])
 async def trigger_sirene_scan(
-    max_pages: Optional[int] = Query(None),
+    max_pages: Optional[int] = Query(None, ge=1, le=100),
     naf_codes: Optional[str] = Query(None, description="Codes NAF séparés par des virgules (ex: 43.22A,43.21A)"),
 ) -> dict[str, Any]:
     codes = [c.strip().upper() for c in naf_codes.split(",") if c.strip()] if naf_codes else None
     return await scan_sirene(naf_codes=codes, max_pages_per_naf=max_pages)
 
 
-@app.post("/api/scan/overpass")
+@app.post("/api/scan/overpass", dependencies=[Depends(require_token)])
 async def trigger_overpass_scan() -> dict[str, Any]:
     return await scan_overpass()
 
 
-@app.post("/api/audit")
-async def trigger_audit(limit: int = Query(20)) -> dict[str, Any]:
+@app.post("/api/audit", dependencies=[Depends(require_token)])
+async def trigger_audit(limit: int = Query(20, ge=1, le=200)) -> dict[str, Any]:
     res = await audit_prospects(limit=limit)
     return {"audited": len(res), "results": res}
 
 
-@app.post("/api/geocode/reverse")
-async def reverse_geocode_missing(limit: int = Query(50)) -> dict[str, Any]:
+@app.post("/api/geocode/reverse", dependencies=[Depends(require_token)])
+async def reverse_geocode_missing(limit: int = Query(50, ge=1, le=500)) -> dict[str, Any]:
     """Remplit ville et code_postal manquants via api-adresse.data.gouv.fr."""
     import httpx
     conn = get_connection()
@@ -410,7 +472,7 @@ def export_csv(
     has_phone: bool = Query(False),
     has_email: bool = Query(False),
     max_audit_score: Optional[int] = Query(None),
-    limit: int = Query(500),
+    limit: int = Query(500, ge=1, le=2000),
 ) -> StreamingResponse:
     """Exporte en CSV les prospects correspondant aux filtres courants (mêmes paramètres que /api/prospects)."""
     items = list_prospects(
@@ -451,7 +513,7 @@ def export_json(
     has_phone: bool = Query(False),
     has_email: bool = Query(False),
     max_audit_score: Optional[int] = Query(None),
-    limit: int = Query(500),
+    limit: int = Query(500, ge=1, le=2000),
 ) -> Response:
     """Exporte les prospects filtrés au format JSON téléchargeable."""
     items = list_prospects(

@@ -4,12 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AB Prospect Radar</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+  <!-- Tailwind Play CDN épinglé en 3.4.17 (outil local uniquement ; pour une exposition publique, compiler le CSS).
+       Leaflet / markercluster : versions épinglées + intégrité SRI (sha384). -->
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" integrity="sha384-pmjIAcz2bAn0xukfxADbZIb3t8oRT9Sv0rvO+BR5Csr6Dhqq+nZs59P0pPKQJkEV" crossorigin="anonymous" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" integrity="sha384-wgw+aLYNQ7dlhK47ZPK7FRACiq7ROZwgFNg0m04avm4CaXS+Z9Y7nMu8yNjBKYC+" crossorigin="anonymous" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js" integrity="sha384-eXVCORTRlv4FUUgS/xmOyr66XBVraen8ATNLMESp92FKXLAMiKkerixTiBvXriZr" crossorigin="anonymous"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
   <!-- Header & Stats -->
@@ -108,6 +110,33 @@
   </main>
 
   <script>
+    // Échappement HTML systématique : toute donnée prospect passe par escapeHtml avant innerHTML.
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function safeHttpUrl(value) {
+      try {
+        const u = new URL(String(value));
+        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : '#';
+      } catch (e) { return '#'; }
+    }
+    // Jeton local optionnel (RADAR_TOKEN côté serveur) : demandé une fois si le serveur répond 401.
+    async function apiFetch(url, options = {}) {
+      const headers = Object.assign({}, options.headers || {});
+      const token = sessionStorage.getItem('radar_token');
+      if (token) headers['X-Radar-Token'] = token;
+      let r = await fetch(url, Object.assign({}, options, { headers }));
+      if (r.status === 401) {
+        const entered = prompt('Jeton local requis (RADAR_TOKEN) :');
+        if (entered) {
+          sessionStorage.setItem('radar_token', entered);
+          headers['X-Radar-Token'] = entered;
+          r = await fetch(url, Object.assign({}, options, { headers }));
+        }
+      }
+      return r;
+    }
+
     const map = L.map('map').setView([45.7640, 4.8357], 11);
     const tileOSM = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap contributors'
@@ -118,6 +147,7 @@
 
     let allProspects = [];
     let currentProspect = null;
+    let currentSubject = '';
 
     let globalSortAsc = true;
     function switchTab(tab) {
@@ -140,27 +170,33 @@
       renderGlobal();
     }
 
+    function prospectById(id) { return allProspects.find(x => x.id === Number(id)); }
+
     function renderGlobal() {
       const tbody = document.getElementById('global-tbody');
       tbody.innerHTML = allProspects.map(p => {
         const q = encodeURIComponent(`${p.nom} ${p.ville || ''}`);
-        const mapsUrl = (p.lat && p.lon) ? `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}` : `https://www.google.com/maps/search/?api=1&query=${q}`;
+        const mapsUrl = (p.lat && p.lon) ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.lat + ',' + p.lon)}` : `https://www.google.com/maps/search/?api=1&query=${q}`;
         return `
           <tr class="hover:bg-slate-900/80">
-            <td class="p-2 font-medium text-white">${p.nom}</td>
-            <td class="p-2 text-slate-300">${p.ville || '-'}</td>
-            <td class="p-2 text-slate-300">${p.distance_km ?? '?'} km</td>
-            <td class="p-2 text-slate-400">${(p.tags_list || []).join(', ')}</td>
-            <td class="p-2 text-slate-300">${p.audit_score ?? '-'}</td>
+            <td class="p-2 font-medium text-white">${escapeHtml(p.nom)}</td>
+            <td class="p-2 text-slate-300">${escapeHtml(p.ville || '-')}</td>
+            <td class="p-2 text-slate-300">${escapeHtml(p.distance_km ?? '?')} km</td>
+            <td class="p-2 text-slate-400">${escapeHtml((p.tags_list || []).join(', '))}</td>
+            <td class="p-2 text-slate-300">${escapeHtml(p.audit_score ?? '-')}</td>
             <td class="p-2 flex gap-1.5">
-              <a href="https://www.google.com/search?q=${q}" target="_blank" class="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded">Vérifier sur Google</a>
-              <a href="${mapsUrl}" target="_blank" class="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded">📍 Maps</a>
-              <button onclick='openProspect(${JSON.stringify(p).replace(/'/g, "&#39;")})' class="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-600 rounded">Fiche / Contacter</button>
+              <a href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener" class="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded">Vérifier sur Google</a>
+              <a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener" class="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded">📍 Maps</a>
+              <button data-open-prospect="${escapeHtml(p.id)}" class="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-600 rounded">Fiche / Contacter</button>
             </td>
           </tr>
         `;
       }).join('');
     }
+    document.getElementById('global-tbody').addEventListener('click', ev => {
+      const btn = ev.target.closest('[data-open-prospect]');
+      if (btn) { const p = prospectById(btn.dataset.openProspect); if (p) openProspect(p); }
+    });
 
     async function loadStats() {
       const r = await fetch('/api/stats');
@@ -193,9 +229,20 @@
       return params;
     }
 
-    function exportFiltered(format) {
+    async function exportFiltered(format) {
       // L'export reprend exactement les filtres affichés dans l'interface.
-      window.location.href = `/api/export/${format}?` + currentFilterParams().toString();
+      try {
+        const r = await apiFetch(`/api/export/${format}?` + currentFilterParams().toString());
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const blob = await r.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'ab_prospects.' + format;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      } catch (e) {
+        setActionStatus('Export : échec — ' + e.message, true);
+      }
     }
 
     function setActionStatus(msg, isError = false) {
@@ -213,7 +260,7 @@
       btn.innerText = label + '…';
       setActionStatus(label + ' en cours, merci de patienter…');
       try {
-        const r = await fetch(url, { method: 'POST' });
+        const r = await apiFetch(url, { method: 'POST' });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
         setActionStatus(describe(d));
@@ -229,7 +276,6 @@
 
     async function loadProspects() {
       const params = currentFilterParams();
-
       const r = await fetch('/api/prospects?' + params.toString());
       allProspects = await r.json();
       renderMarkers();
@@ -253,7 +299,7 @@
         const m = L.circleMarker([p.lat, p.lon], {
           radius: 7, fillColor: color, color: '#0f172a', weight: 1, fillOpacity: 0.9
         });
-        m.bindTooltip(`${p.nom} (${p.distance_km} km)`);
+        m.bindTooltip(`${escapeHtml(p.nom)} (${escapeHtml(p.distance_km)} km)`);
         m.on('click', () => openProspect(p));
         clusterGroup.addLayer(m);
       });
@@ -264,29 +310,39 @@
       document.getElementById('side-panel').classList.remove('hidden');
       document.getElementById('sp-nom').innerText = p.nom;
       const q = encodeURIComponent(`${p.nom} ${p.ville || ''}`);
-      const mapsUrl = (p.lat && p.lon) ? `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}` : `https://www.google.com/maps/search/?api=1&query=${q}`;
+      const mapsUrl = (p.lat && p.lon) ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.lat + ',' + p.lon)}` : `https://www.google.com/maps/search/?api=1&query=${q}`;
+      const tel = p.telephone ? String(p.telephone).replace(/[^0-9+]/g, '') : '';
+      const siteUrl = p.site_web ? safeHttpUrl(p.site_web) : '#';
       document.getElementById('sp-meta').innerHTML = `
-        <div><b>Secteur:</b> ${p.secteur || p.naf || '-'}</div>
-        <div><b>Adresse:</b> ${p.adresse || '-'} (${p.distance_km || '?'} km)</div>
-        <div><b>Tél:</b> ${p.telephone ? `<a href="tel:${p.telephone}" class="text-emerald-400 underline">${p.telephone}</a> <a href="sms:${p.telephone}" class="ml-1 px-1.5 py-0.5 bg-emerald-900/70 rounded text-[11px]">💬 SMS</a>` : 'Non renseigné'} | <b>Email:</b> ${p.email || 'Non renseigné'}</div>
-        <div><b>Site:</b> ${p.site_web ? `<a href="${p.site_web}" target="_blank" class="text-sky-400 underline">${p.site_web}</a> (Score: ${p.audit_score ?? 'N/A'})` : 'Aucun'}</div>
-        ${(p.site_web && p.audit_score !== null && p.audit_score >= 60) ? `<div class="inline-block bg-emerald-900/70 text-emerald-300 px-2 py-0.5 rounded font-medium">Site déjà correct (score ${p.audit_score}/100)</div>` : ''}
-        <div><b>Tags:</b> ${(p.tags_list || []).join(', ')}</div>
-        ${(p.audit_defauts_list || []).length ? `<div class="text-amber-400"><b>Défauts:</b> ${p.audit_defauts_list.join(' ; ')}</div>` : ''}
+        <div><b>Secteur:</b> ${escapeHtml(p.secteur || p.naf || '-')}</div>
+        <div><b>Adresse:</b> ${escapeHtml(p.adresse || '-')} (${escapeHtml(p.distance_km || '?')} km)</div>
+        <div><b>Tél:</b> ${p.telephone ? `<a href="tel:${escapeHtml(tel)}" class="text-emerald-400 underline">${escapeHtml(p.telephone)}</a> <a href="sms:${escapeHtml(tel)}" class="ml-1 px-1.5 py-0.5 bg-emerald-900/70 rounded text-[11px]">💬 SMS</a>` : 'Non renseigné'} | <b>Email:</b> ${escapeHtml(p.email || 'Non renseigné')}</div>
+        <div><b>Site:</b> ${p.site_web ? `<a href="${escapeHtml(siteUrl)}" target="_blank" rel="noopener" class="text-sky-400 underline">${escapeHtml(p.site_web)}</a> (Score: ${escapeHtml(p.audit_score ?? 'N/A')})` : 'Aucun'}</div>
+        ${(p.site_web && p.audit_score !== null && p.audit_score >= 60) ? `<div class="inline-block bg-emerald-900/70 text-emerald-300 px-2 py-0.5 rounded font-medium">Site déjà correct (score ${escapeHtml(p.audit_score)}/100)</div>` : ''}
+        <div><b>Tags:</b> ${escapeHtml((p.tags_list || []).join(', '))}</div>
+        ${(p.audit_defauts_list || []).length ? `<div class="text-amber-400"><b>Défauts:</b> ${escapeHtml(p.audit_defauts_list.join(' ; '))}</div>` : ''}
       `;
       document.getElementById('sp-actions').innerHTML = `
         <div class="flex flex-wrap gap-2 text-xs">
-          <a href="https://www.google.com/search?q=${q}" target="_blank" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded">Vérifier sur Google</a>
-          <a href="${mapsUrl}" target="_blank" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded">📍 Maps</a>
-          <button onclick="confirmNoSite(${p.id})" class="px-2 py-1 bg-red-900/70 hover:bg-red-800 rounded">Confirmé sans site</button>
-          <button onclick="setManualSite(${p.id})" class="px-2 py-1 bg-sky-900/70 hover:bg-sky-800 rounded">Saisir URL site</button>
-          <button onclick="editContact(${p.id})" class="px-2 py-1 bg-amber-900/70 hover:bg-amber-800 rounded">✏️ Compléter Tél / Email</button>
-          <a href="/api/prospects/${p.id}/mockup" target="_blank" class="px-2 py-1 bg-indigo-900/70 hover:bg-indigo-800 rounded">🖼️ Voir l'aperçu visuel</a>
+          <a href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded">Vérifier sur Google</a>
+          <a href="${escapeHtml(mapsUrl)}" target="_blank" rel="noopener" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded">📍 Maps</a>
+          <button data-action="confirm-no-site" class="px-2 py-1 bg-red-900/70 hover:bg-red-800 rounded">Confirmé sans site</button>
+          <button data-action="manual-site" class="px-2 py-1 bg-sky-900/70 hover:bg-sky-800 rounded">Saisir URL site</button>
+          <button data-action="edit-contact" class="px-2 py-1 bg-amber-900/70 hover:bg-amber-800 rounded">✏️ Compléter Tél / Email</button>
+          <a href="/api/prospects/${escapeHtml(p.id)}/mockup" target="_blank" rel="noopener" class="px-2 py-1 bg-indigo-900/70 hover:bg-indigo-800 rounded">🖼️ Voir l'aperçu visuel</a>
         </div>
       `;
       await loadOutreach(p.id);
       renderCrm(p);
     }
+    document.getElementById('sp-actions').addEventListener('click', ev => {
+      const btn = ev.target.closest('[data-action]');
+      if (!btn || !currentProspect) return;
+      const id = currentProspect.id;
+      if (btn.dataset.action === 'confirm-no-site') confirmNoSite(id);
+      if (btn.dataset.action === 'manual-site') setManualSite(id);
+      if (btn.dataset.action === 'edit-contact') editContact(id);
+    });
 
     function renderCrm(p) {
       const statuses = [
@@ -304,21 +360,21 @@
           <div>
             <label class="text-slate-400 block mb-1">Statut Kanban</label>
             <select id="crm-statut" class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1">
-              ${statuses.map(([val, lbl]) => `<option value="${val}" ${p.statut_kanban === val ? 'selected' : ''}>${lbl}</option>`).join('')}
+              ${statuses.map(([val, lbl]) => `<option value="${escapeHtml(val)}" ${p.statut_kanban === val ? 'selected' : ''}>${escapeHtml(lbl)}</option>`).join('')}
             </select>
           </div>
           <div>
             <label class="text-slate-400 block mb-1">Date de relance</label>
-            <input id="crm-relance" type="date" value="${p.date_relance || ''}" class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1" />
+            <input id="crm-relance" type="date" value="${escapeHtml(p.date_relance || '')}" class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1" />
           </div>
         </div>
         <div class="text-xs">
           <label class="text-slate-400 block mb-1">Notes</label>
-          <textarea id="crm-notes" rows="3" class="w-full bg-slate-950 border border-slate-800 rounded p-2">${p.notes || ''}</textarea>
+          <textarea id="crm-notes" rows="3" class="w-full bg-slate-950 border border-slate-800 rounded p-2">${escapeHtml(p.notes || '')}</textarea>
         </div>
         <div class="flex flex-wrap gap-2 text-xs">
-          <button onclick="saveCrm(${p.id})" class="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 rounded font-medium">Enregistrer le suivi</button>
-          <button onclick="markContactedJ7(${p.id})" class="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 rounded font-medium">✅ Marquer contacté + relance J+7</button>
+          <button data-crm="save" class="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 rounded font-medium">Enregistrer le suivi</button>
+          <button data-crm="j7" class="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 rounded font-medium">✅ Marquer contacté + relance J+7</button>
         </div>
         <div class="text-xs pt-2">
           <div class="text-slate-400 font-semibold mb-1">Historique des contacts</div>
@@ -327,33 +383,44 @@
       `;
       loadContactHistory(p.id);
     }
+    document.getElementById('sp-crm').addEventListener('click', ev => {
+      const btn = ev.target.closest('[data-crm]');
+      if (!btn || !currentProspect) return;
+      if (btn.dataset.crm === 'save') saveCrm(currentProspect.id);
+      if (btn.dataset.crm === 'j7') markContactedJ7(currentProspect.id);
+    });
 
     async function loadContactHistory(id) {
       const r = await fetch(`/api/prospects/${id}/contacts`);
       const logs = await r.json();
       const box = document.getElementById('crm-history');
+      if (!box) return;
       if (!logs.length) {
         box.innerHTML = '<div class="text-slate-500">Aucun contact enregistré.</div>';
         return;
       }
       box.innerHTML = logs.map(l => `
         <div class="bg-slate-950 border border-slate-800 rounded p-1.5">
-          <div class="text-slate-400">${l.date.slice(0, 16).replace('T', ' ')} • <b>${l.canal}</b> (${l.resultat || '-'})</div>
+          <div class="text-slate-400">${escapeHtml(String(l.date).slice(0, 16).replace('T', ' '))} • <b>${escapeHtml(l.canal)}</b> (${escapeHtml(l.resultat || '-')})</div>
         </div>
       `).join('');
+    }
+
+    async function patchProspect(id, body) {
+      return apiFetch(`/api/prospects/${id}`, {
+        method: 'PATCH',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(body)
+      });
     }
 
     async function saveCrm(id) {
       const statut = document.getElementById('crm-statut').value;
       const relance = document.getElementById('crm-relance').value || null;
       const notes = document.getElementById('crm-notes').value;
-      await fetch(`/api/prospects/${id}`, {
-        method: 'PATCH',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({statut_kanban: statut, date_relance: relance, notes: notes})
-      });
+      await patchProspect(id, {statut_kanban: statut, date_relance: relance, notes: notes});
       await loadProspects();
-      const updated = allProspects.find(x => x.id === id);
+      const updated = prospectById(id);
       if (updated) openProspect(updated);
     }
 
@@ -362,18 +429,14 @@
       d.setDate(d.getDate() + 7);
       const j7 = d.toISOString().slice(0, 10);
       const notes = document.getElementById('crm-notes').value;
-      await fetch(`/api/prospects/${id}`, {
-        method: 'PATCH',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({statut_kanban: 'CONTACTE', date_relance: j7, notes: notes})
-      });
-      await fetch(`/api/prospects/${id}/contacts`, {
+      await patchProspect(id, {statut_kanban: 'CONTACTE', date_relance: j7, notes: notes});
+      await apiFetch(`/api/prospects/${id}/contacts`, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({canal: 'email', message: 'Contacté manuellement (Gmail / Tel)', resultat: 'Relance J+7 programmée'})
       });
       await loadProspects();
-      const updated = allProspects.find(x => x.id === id);
+      const updated = prospectById(id);
       if (updated) openProspect(updated);
     }
 
@@ -381,44 +444,62 @@
       const url = `/api/prospects/${id}/outreach` + (variant !== null ? `?variant=${variant}` : '');
       const r = await fetch(url);
       const d = await r.json();
+      currentSubject = d.email_subject || '';
       const gmailUrl = currentProspect.email
         ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(currentProspect.email)}&su=${encodeURIComponent(d.email_subject)}&body=${encodeURIComponent(d.email_body)}`
         : '#';
       document.getElementById('sp-outreach').innerHTML = `
         <div class="flex justify-between items-center text-xs">
-          <span class="font-semibold text-emerald-400">Message (${d.tag_utilise})</span>
-          <button onclick="loadOutreach(${id}, ${(d.variant_idx + 1) % 4})" class="px-2 py-0.5 bg-slate-800 rounded hover:bg-slate-700">Régénérer variante</button>
+          <span class="font-semibold text-emerald-400">Message (${escapeHtml(d.tag_utilise)})</span>
+          <button data-outreach="regen" data-variant="${escapeHtml((d.variant_idx + 1) % 4)}" class="px-2 py-0.5 bg-slate-800 rounded hover:bg-slate-700">Régénérer variante</button>
         </div>
-        <textarea id="out-email" rows="6" class="w-full bg-slate-950 border border-slate-800 rounded p-2 text-xs">${d.email_body}</textarea>
+        <textarea id="out-email" rows="6" class="w-full bg-slate-950 border border-slate-800 rounded p-2 text-xs">${escapeHtml(d.email_body)}</textarea>
         <div class="flex flex-wrap gap-2 text-xs">
-          <button onclick="navigator.clipboard.writeText(document.getElementById('out-email').value)" class="px-2 py-1 bg-slate-800 rounded">Copier Email</button>
-          ${currentProspect.email ? `<a href="${gmailUrl}" target="_blank" class="px-2 py-1 bg-sky-700 hover:bg-sky-600 rounded">Ouvrir dans Gmail</a>` : ''}
-          ${currentProspect.email ? `<button onclick="sendEmailNow(${id}, '${d.email_subject.replace(/'/g, "\\'")}')" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-500 rounded font-semibold">📤 Envoyer le mail maintenant</button>` : ''}
+          <button data-outreach="copy" class="px-2 py-1 bg-slate-800 rounded">Copier Email</button>
+          ${currentProspect.email ? `<a href="${escapeHtml(gmailUrl)}" target="_blank" rel="noopener" class="px-2 py-1 bg-sky-700 hover:bg-sky-600 rounded">Ouvrir dans Gmail</a>` : ''}
+          ${currentProspect.email ? `<button data-outreach="send" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-500 rounded font-semibold">📤 Envoyer le mail maintenant</button>` : ''}
         </div>
-        <div class="text-xs text-slate-400 mt-2"><b>Script appel 30s:</b> ${d.phone_script.accroche}</div>
+        <div class="text-xs text-slate-400 mt-2"><b>Script appel 30s:</b> ${escapeHtml(d.phone_script.accroche)}</div>
       `;
     }
+    document.getElementById('sp-outreach').addEventListener('click', ev => {
+      const btn = ev.target.closest('[data-outreach]');
+      if (!btn || !currentProspect) return;
+      if (btn.dataset.outreach === 'regen') loadOutreach(currentProspect.id, Number(btn.dataset.variant));
+      if (btn.dataset.outreach === 'copy') navigator.clipboard.writeText(document.getElementById('out-email').value);
+      if (btn.dataset.outreach === 'send') sendEmailNow(currentProspect.id);
+    });
 
     async function confirmNoSite(id) {
-      await fetch(`/api/prospects/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({confirm_no_site: true}) });
+      await patchProspect(id, {confirm_no_site: true});
       loadProspects();
     }
 
-    async function sendEmailNow(id, subject) {
+    function contentKey(id, subject, body) {
+      // Clé d'idempotence dérivée du contenu : un double-clic renvoie la même clé, le serveur ne réémet pas.
+      let h = 5381;
+      const s = id + '|' + subject + '|' + body;
+      for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+      return 'ui-' + id + '-' + h.toString(16);
+    }
+
+    async function sendEmailNow(id) {
       if (!currentProspect?.email) return;
       if (!confirm(`Envoyer cet email à ${currentProspect.email} ?`)) return;
       const body = document.getElementById('out-email').value;
-      const r = await fetch(`/api/prospects/${id}/send-email`, {
+      const r = await apiFetch(`/api/prospects/${id}/send-email`, {
         method: 'POST',
         headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({to_email: currentProspect.email, subject: subject, body: body})
+        body: JSON.stringify({to_email: currentProspect.email, subject: currentSubject, body: body, idempotency_key: contentKey(id, currentSubject, body)})
       });
-      const res = await r.json();
+      const res = await r.json().catch(() => ({}));
       if (!r.ok) {
         alert('Erreur envoi : ' + (res.detail || 'inconnue'));
         return;
       }
-      alert(`Email envoyé ! Statut passé à CONTACTE, relance prévue le ${res.date_relance}.`);
+      alert(res.status === 'already_sent'
+        ? 'Cet e-mail avait déjà été envoyé (double envoi évité).'
+        : `Email envoyé ! Statut passé à CONTACTE, relance prévue le ${res.date_relance}.`);
       await loadStats();
       await loadProspects();
     }
@@ -426,7 +507,7 @@
     async function setManualSite(id) {
       const url = prompt("URL du site web :");
       if (!url) return;
-      await fetch(`/api/prospects/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({site_web: url}) });
+      await patchProspect(id, {site_web: url});
       loadProspects();
     }
 
@@ -435,46 +516,58 @@
       if (tel === null) return;
       const email = prompt("Email :", currentProspect?.email || "");
       if (email === null) return;
-      await fetch(`/api/prospects/${id}`, {
-        method: 'PATCH',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({telephone: tel, email: email})
-      });
+      await patchProspect(id, {telephone: tel, email: email});
       await loadProspects();
-      const updated = allProspects.find(x => x.id === id);
+      const updated = prospectById(id);
       if (updated) openProspect(updated);
     }
 
+    const KANBAN_PAGE = 30;
     function renderKanban() {
       const statuses = ['A_CONTACTER', 'CONTACTE', 'RELANCE', 'RDV', 'GAGNE', 'PERDU', 'NE_PAS_CONTACTER'];
       const container = document.getElementById('view-kanban');
       container.innerHTML = statuses.map(st => {
-        const items = allProspects.filter(p => p.statut_kanban === st).slice(0, 30);
+        const all = allProspects.filter(p => p.statut_kanban === st);
+        const items = all.slice(0, KANBAN_PAGE);
+        const hidden = all.length - items.length;
         return `
-          <div class="w-64 shrink-0 bg-slate-900 rounded p-2 flex flex-col gap-2 border border-slate-800"
-               ondragover="event.preventDefault()" ondrop="dropCard(event, '${st}')">
-            <div class="text-xs font-bold text-slate-300 border-b border-slate-800 pb-1">${st} (${items.length})</div>
+          <div class="w-64 shrink-0 bg-slate-900 rounded p-2 flex flex-col gap-2 border border-slate-800" data-kanban-col="${escapeHtml(st)}">
+            <div class="text-xs font-bold text-slate-300 border-b border-slate-800 pb-1">${escapeHtml(st)} (${all.length})</div>
             <div class="space-y-2 overflow-y-auto flex-1">
               ${items.map(p => `
-                <div draggable="true" ondragstart="event.dataTransfer.setData('text/plain', ${p.id})"
-                     onclick='openProspect(${JSON.stringify(p).replace(/'/g, "&#39;")})'
+                <div draggable="true" data-kanban-card="${escapeHtml(p.id)}"
                      class="bg-slate-800 p-2 rounded text-xs cursor-pointer hover:bg-slate-700">
-                  <div class="font-semibold text-white truncate">${p.nom}</div>
-                  <div class="text-slate-400">${p.ville || ''} • ${p.distance_km || '?'} km</div>
+                  <div class="font-semibold text-white truncate">${escapeHtml(p.nom)}</div>
+                  <div class="text-slate-400">${escapeHtml(p.ville || '')} • ${escapeHtml(p.distance_km || '?')} km</div>
                 </div>
               `).join('')}
+              ${hidden > 0 ? `<div class="text-[11px] text-slate-500 text-center py-1">+${hidden} masqué${hidden > 1 ? 's' : ''} (affinez les filtres)</div>` : ''}
             </div>
           </div>
         `;
       }).join('');
     }
-
-    async function dropCard(ev, newStatus) {
+    const kanbanEl = document.getElementById('view-kanban');
+    kanbanEl.addEventListener('click', ev => {
+      const card = ev.target.closest('[data-kanban-card]');
+      if (card) { const p = prospectById(card.dataset.kanbanCard); if (p) openProspect(p); }
+    });
+    kanbanEl.addEventListener('dragstart', ev => {
+      const card = ev.target.closest('[data-kanban-card]');
+      if (card) ev.dataTransfer.setData('text/plain', card.dataset.kanbanCard);
+    });
+    kanbanEl.addEventListener('dragover', ev => {
+      if (ev.target.closest('[data-kanban-col]')) ev.preventDefault();
+    });
+    kanbanEl.addEventListener('drop', async ev => {
+      const col = ev.target.closest('[data-kanban-col]');
+      if (!col) return;
       ev.preventDefault();
       const id = ev.dataTransfer.getData('text/plain');
-      await fetch(`/api/prospects/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({statut_kanban: newStatus}) });
+      if (!id) return;
+      await patchProspect(id, {statut_kanban: col.dataset.kanbanCol});
       loadProspects();
-    }
+    });
 
     async function loadConfig() {
       try {
@@ -484,7 +577,7 @@
         const sel = document.getElementById('scan-naf-select');
         if (sel && cfg.all_naf) {
           sel.innerHTML = Object.entries(cfg.all_naf)
-            .map(([code, label]) => `<option value="${code}">${code} — ${label}</option>`)
+            .map(([code, label]) => `<option value="${escapeHtml(code)}">${escapeHtml(code)} — ${escapeHtml(label)}</option>`)
             .join('');
         }
       } catch (e) {}
@@ -502,7 +595,7 @@
       btn.innerText = 'Scan en cours...';
       setActionStatus('Scan SIRENE en cours, merci de patienter…');
       try {
-        const r = await fetch(url, { method: 'POST' });
+        const r = await apiFetch(url, { method: 'POST' });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
         setActionStatus(`Scan SIRENE terminé : ${d.fetched ?? 0} récupérés, ${d.inserted ?? 0} insérés.`);

@@ -290,7 +290,6 @@ async def scan_overpass(categories: Optional[list[tuple[str, str]]] = None) -> d
     cats = categories or OVERPASS_CATEGORIES
     stats: dict[str, Any] = {"osm_elements": 0, "merged": 0, "to_confirm": 0, "osm_only": 0, "errors": 0}
     conn = get_connection()
-    radius_m = int(RADIUS_KM * 1000)
 
     # Charge les prospects SIRENE en mémoire pour la jointure rapide
     sirene_rows = conn.execute(

@@ -28,6 +28,8 @@ SMTP_EMAIL = os.getenv("SMTP_EMAIL", "")
 SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "")
 REPLY_TO_EMAIL = os.getenv("REPLY_TO_EMAIL", COMPANY_EMAIL)
 MAX_DAILY_EMAILS = int(os.getenv("MAX_DAILY_EMAILS", "20"))
+# Jeton local optionnel : si défini, il est exigé (en-tête X-Radar-Token) sur toutes les routes mutantes.
+RADAR_TOKEN = os.getenv("RADAR_TOKEN", "")
 DATA_DIR = BASE_DIR / "data"
 LOGS_DIR = BASE_DIR / "logs"
 DB_PATH = DATA_DIR / "prospects.db"
