@@ -115,6 +115,7 @@ def seed() -> int:
     conn = get_connection()
     for p in DEMO_PROSPECTS:
         upsert_prospect(conn, p)
+    conn.commit()
     conn.close()
     return len(DEMO_PROSPECTS)
 
