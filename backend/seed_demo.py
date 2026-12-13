@@ -114,7 +114,12 @@ def seed() -> int:
     init_db()
     conn = get_connection()
     for p in DEMO_PROSPECTS:
-        upsert_prospect(conn, p)
+        pid = upsert_prospect(conn, p)
+        if p.get("statut_kanban"):
+            conn.execute(
+                "UPDATE prospects SET statut_kanban = ? WHERE id = ?",
+                (p["statut_kanban"], pid),
+            )
     conn.commit()
     conn.close()
     return len(DEMO_PROSPECTS)
