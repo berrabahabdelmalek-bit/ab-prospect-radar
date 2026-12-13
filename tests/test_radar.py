@@ -82,6 +82,11 @@ class TestProspectRadar(unittest.TestCase):
         csv_resp = client.get("/api/export/csv")
         self.assertEqual(csv_resp.status_code, 200)
         self.assertIn("Menuiserie du", csv_resp.text)
+        json_resp = client.get("/api/export/json?statut=RDV")
+        self.assertEqual(json_resp.status_code, 200)
+        data = json_resp.json()
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["prospects"][0]["statut_kanban"], "RDV")
 
 
 if __name__ == "__main__":

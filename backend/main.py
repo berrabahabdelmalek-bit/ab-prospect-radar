@@ -397,3 +397,33 @@ def export_csv() -> StreamingResponse:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=ab_prospects.csv"},
     )
+
+
+@app.get("/api/export/json")
+def export_json(
+    max_dist: float = Query(30.0),
+    naf: Optional[str] = Query(None),
+    tag: Optional[str] = Query(None),
+    statut: Optional[str] = Query(None),
+    has_phone: bool = Query(False),
+    has_email: bool = Query(False),
+    max_audit_score: Optional[int] = Query(None),
+    limit: int = Query(500),
+) -> Response:
+    """Exporte les prospects filtrés au format JSON téléchargeable."""
+    items = list_prospects(
+        max_dist=max_dist,
+        naf=naf,
+        tag=tag,
+        statut=statut,
+        has_phone=has_phone,
+        has_email=has_email,
+        max_audit_score=max_audit_score,
+        limit=limit,
+    )
+    payload = json.dumps({"count": len(items), "prospects": items}, ensure_ascii=False, indent=2)
+    return Response(
+        content=payload,
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=ab_prospects.json"},
+    )

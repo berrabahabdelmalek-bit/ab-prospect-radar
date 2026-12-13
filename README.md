@@ -1,5 +1,7 @@
 # AB Prospect Radar
 
+> **Langue :** Français | [English](README.en.md)
+
 Outil local de **prospection commerciale B2B géolocalisée** pour freelances, agences web et consultants SEO.
 
 Il croise les données publiques françaises (**API Recherche d'Entreprises / SIRENE**) et **OpenStreetMap (Overpass)**, réalise un **audit technique automatisé** des sites web trouvés, calcule un score d'opportunité et propose un tableau de bord **Carte + Liste + Kanban + Générateur de maquette PNG + Messages d'approche sans LLM**.
@@ -39,6 +41,7 @@ Ouvrez ensuite `http://127.0.0.1:8001`.
 - `POST /api/audit?limit=50` — Audite les sites web détectés
 - `GET /api/prospects` — Liste filtrable des prospects
 - `GET /api/export/csv` — Export CSV complet
+- `GET /api/export/json` — Export JSON filtrable (mêmes paramètres que `/api/prospects`)
 
 ---
 
