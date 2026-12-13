@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="fr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AB Prospect Radar</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
+  <!-- Header & Stats -->
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h1 class="text-lg font-bold text-emerald-400">AB_Prospect_Radar</h1>
+      <p class="text-xs text-slate-400" id="zone-subtitle">Prospection locale SIRENE + OpenStreetMap &amp; Audit Web</p>
+    </div>
+    <div id="stats-bar" class="flex flex-wrap gap-3 text-xs">
+      <span class="bg-slate-800 px-2.5 py-1 rounded">Total: <b id="st-total">0</b></span>
+      <span class="bg-slate-800 px-2.5 py-1 rounded">Tel: <b id="st-phone">0</b></span>
+      <span class="bg-slate-800 px-2.5 py-1 rounded">Email: <b id="st-email">0</b></span>
+      <span class="bg-slate-800 px-2.5 py-1 rounded">Match OSM: <b id="st-osm">0%</b></span>
+      <span class="bg-slate-800 px-2.5 py-1 rounded">Mails aujourd'hui : <b id="st-emails-today">0 / 20</b></span>
+    </div>
+    <div class="flex gap-2 text-xs">
+      <button onclick="switchTab('map')" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 rounded font-medium">Carte</button>
+      <button onclick="switchTab('global')" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded font-medium">📋 Vue Globale</button>
+      <button onclick="switchTab('kanban')" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded font-medium">Kanban</button>
+      <a href="/api/export/csv" class="px-3 py-1.5 bg-sky-700 hover:bg-sky-600 rounded font-medium">Export CSV</a>
+    </div>
+  </header>
+
+  <!-- Filtres -->
+  <div class="bg-slate-900/70 border-b border-slate-800 px-4 py-2 flex flex-wrap items-center gap-3 text-xs">
+    <label>Dist max: <input id="f-dist" type="range" min="1" max="30" value="30" oninput="document.getElementById('f-dist-val').innerText=this.value+' km'; loadProspects()" /> <span id="f-dist-val">30 km</span></label>
+    <select id="f-tag" onchange="loadProspects()" class="bg-slate-800 border border-slate-700 rounded px-2 py-1">
+      <option value="" selected>Tous les tags</option>
+      <option value="SANS_SITE_VERIFIE">Sans site vérifié</option>
+      <option value="SANS_SITE_PROBABLE">Sans site probable</option>
+      <option value="SITE_A_AMELIORER">Site à améliorer</option>
+      <option value="NOUVELLE_CREATION">Nouvelle création</option>
+    </select>
+    <select id="f-statut" onchange="loadProspects()" class="bg-slate-800 border border-slate-700 rounded px-2 py-1">
+      <option value="">Tous statuts</option>
+      <option value="A_CONTACTER">À contacter</option>
+      <option value="CONTACTE">Contacté</option>
+      <option value="RELANCE">Relance</option>
+      <option value="RDV">RDV</option>
+      <option value="GAGNE">Gagné</option>
+      <option value="PERDU">Perdu</option>
+      <option value="NE_PAS_CONTACTER">Ne pas contacter</option>
+    </select>
+    <label class="flex items-center gap-1"><input type="checkbox" id="f-phone" onchange="loadProspects()" /> Avec tél</label>
+    <label class="flex items-center gap-1"><input type="checkbox" id="f-email" onchange="loadProspects()" /> Avec email</label>
+  </div>
+
+  <!-- Main Content -->
+  <main class="flex-1 flex overflow-hidden relative">
+    <!-- Map View -->
+    <div id="view-map" class="flex-1 flex">
+      <div id="map" class="flex-1 h-[calc(100vh-115px)]"></div>
+    </div>
+
+    <!-- Vue Globale (Tableau compact) -->
+    <div id="view-global" class="hidden flex-1 p-4 overflow-auto h-[calc(100vh-115px)]">
+      <table class="w-full text-xs text-left border-collapse">
+        <thead class="bg-slate-900 text-slate-300 sticky top-0">
+          <tr>
+            <th class="p-2 border-b border-slate-800 cursor-pointer" onclick="sortGlobal('nom')">Nom ↕</th>
+            <th class="p-2 border-b border-slate-800 cursor-pointer" onclick="sortGlobal('ville')">Ville ↕</th>
+            <th class="p-2 border-b border-slate-800 cursor-pointer" onclick="sortGlobal('distance_km')">Dist ↕</th>
+            <th class="p-2 border-b border-slate-800">Tags</th>
+            <th class="p-2 border-b border-slate-800 cursor-pointer" onclick="sortGlobal('audit_score')">Audit ↕</th>
+            <th class="p-2 border-b border-slate-800">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="global-tbody" class="divide-y divide-slate-800/60"></tbody>
+      </table>
+    </div>
+
+    <!-- Kanban View -->
+    <div id="view-kanban" class="hidden flex-1 p-4 overflow-x-auto flex gap-3 h-[calc(100vh-115px)]"></div>
+
+    <!-- Side Panel Fiche Prospect -->
+    <aside id="side-panel" class="hidden fixed inset-0 z-[2000] w-full h-full md:static md:w-96 md:h-[calc(100vh-115px)] bg-slate-900 border-l border-slate-800 p-4 overflow-y-auto">
+      <div class="flex justify-between items-center mb-3 gap-2">
+        <button onclick="document.getElementById('side-panel').classList.add('hidden')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-xs font-medium text-slate-200">← Fermer / Retour</button>
+        <h2 id="sp-nom" class="text-base font-bold text-white truncate flex-1 text-right"></h2>
+      </div>
+      <div id="sp-meta" class="text-xs text-slate-300 space-y-1 mb-3"></div>
+      <div id="sp-actions" class="space-y-2 mb-4"></div>
+      <div id="sp-outreach" class="space-y-2 border-t border-slate-800 pt-3"></div>
+      <div id="sp-crm" class="space-y-2 border-t border-slate-800 pt-3 mt-3"></div>
+    </aside>
+  </main>
+
+  <script>
+    const map = L.map('map').setView([45.7640, 4.8357], 11);
+    const tileOSM = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+    const radiusCircle = L.circle([45.7640, 4.8357], { radius: 30000, color: '#10b981', fillOpacity: 0.03, weight: 1 }).addTo(map);
+    let clusterGroup = L.markerClusterGroup();
+    map.addLayer(clusterGroup);
+
+    let allProspects = [];
+    let currentProspect = null;
+
+    let globalSortAsc = true;
+    function switchTab(tab) {
+      document.getElementById('view-map').classList.toggle('hidden', tab !== 'map');
+      document.getElementById('view-global').classList.toggle('hidden', tab !== 'global');
+      document.getElementById('view-kanban').classList.toggle('hidden', tab !== 'kanban');
+      if (tab === 'map') setTimeout(() => map.invalidateSize(), 100);
+      if (tab === 'global') renderGlobal();
+      if (tab === 'kanban') renderKanban();
+    }
+
+    function sortGlobal(field) {
+      globalSortAsc = !globalSortAsc;
+      allProspects.sort((a, b) => {
+        const va = a[field] ?? '';
+        const vb = b[field] ?? '';
+        if (typeof va === 'number' && typeof vb === 'number') return globalSortAsc ? va - vb : vb - va;
+        return globalSortAsc ? String(va).localeCompare(String(vb)) : String(vb).localeCompare(String(va));
+      });
+      renderGlobal();
+    }
+
+    function renderGlobal() {
+      const tbody = document.getElementById('global-tbody');
+      tbody.innerHTML = allProspects.map(p => {
+        const q = encodeURIComponent(`${p.nom} ${p.ville || ''}`);
+        const mapsUrl = (p.lat && p.lon) ? `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}` : `https://www.google.com/maps/search/?api=1&query=${q}`;
+        return `
+          <tr class="hover:bg-slate-900/80">
+            <td class="p-2 font-medium text-white">${p.nom}</td>
+            <td class="p-2 text-slate-300">${p.ville || '-'}</td>
+            <td class="p-2 text-slate-300">${p.distance_km ?? '?'} km</td>
+            <td class="p-2 text-slate-400">${(p.tags_list || []).join(', ')}</td>
+            <td class="p-2 text-slate-300">${p.audit_score ?? '-'}</td>
+            <td class="p-2 flex gap-1.5">
+              <a href="https://www.google.com/search?q=${q}" target="_blank" class="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded">Vérifier sur Google</a>
+              <a href="${mapsUrl}" target="_blank" class="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded">📍 Maps</a>
+              <button onclick='openProspect(${JSON.stringify(p).replace(/'/g, "&#39;")})' class="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-600 rounded">Fiche / Contacter</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function loadStats() {
+      const r = await fetch('/api/stats');
+      const d = await r.json();
+      document.getElementById('st-total').innerText = d.total;
+      document.getElementById('st-phone').innerText = d.with_phone;
+      document.getElementById('st-email').innerText = d.with_email;
+      document.getElementById('st-osm').innerText = d.osm_pct + '%';
+      document.getElementById('st-emails-today').innerText = `${d.emails_today ?? 0} / ${d.max_daily_emails ?? 20}`;
+      if (d.center && typeof d.center.lat === 'number' && typeof d.center.lon === 'number') {
+        map.setView([d.center.lat, d.center.lon], 11);
+        radiusCircle.setLatLng([d.center.lat, d.center.lon]);
+        if (d.center.radius_km) {
+          radiusCircle.setRadius(d.center.radius_km * 1000);
+          document.getElementById('zone-subtitle').innerText = `Rayon ${d.center.radius_km} km — SIRENE + OpenStreetMap & Audit Web`;
+        }
+      }
+    }
+
+    async function loadProspects() {
+      const params = new URLSearchParams({
+        max_dist: document.getElementById('f-dist').value,
+        has_phone: document.getElementById('f-phone').checked,
+        has_email: document.getElementById('f-email').checked,
+      });
+      const tag = document.getElementById('f-tag').value;
+      const statut = document.getElementById('f-statut').value;
+      if (tag) params.append('tag', tag);
+      if (statut) params.append('statut', statut);
+
+      const r = await fetch('/api/prospects?' + params.toString());
+      allProspects = await r.json();
+      renderMarkers();
+      if (!document.getElementById('view-global').classList.contains('hidden')) renderGlobal();
+      if (!document.getElementById('view-kanban').classList.contains('hidden')) renderKanban();
+    }
+
+    function markerColor(tags) {
+      if (tags.includes('SANS_SITE_VERIFIE')) return '#dc2626';
+      if (tags.includes('SANS_SITE_PROBABLE')) return '#f87171';
+      if (tags.includes('SITE_A_AMELIORER')) return '#f59e0b';
+      if (tags.includes('NOUVELLE_CREATION')) return '#38bdf8';
+      return '#10b981';
+    }
+
+    function renderMarkers() {
+      clusterGroup.clearLayers();
+      allProspects.forEach(p => {
+        if (!p.lat || !p.lon) return;
+        const color = markerColor(p.tags_list || []);
+        const m = L.circleMarker([p.lat, p.lon], {
+          radius: 7, fillColor: color, color: '#0f172a', weight: 1, fillOpacity: 0.9
+        });
+        m.bindTooltip(`${p.nom} (${p.distance_km} km)`);
+        m.on('click', () => openProspect(p));
+        clusterGroup.addLayer(m);
+      });
+    }
+
+    async function openProspect(p) {
+      currentProspect = p;
+      document.getElementById('side-panel').classList.remove('hidden');
+      document.getElementById('sp-nom').innerText = p.nom;
+      const q = encodeURIComponent(`${p.nom} ${p.ville || ''}`);
+      const mapsUrl = (p.lat && p.lon) ? `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}` : `https://www.google.com/maps/search/?api=1&query=${q}`;
+      document.getElementById('sp-meta').innerHTML = `
+        <div><b>Secteur:</b> ${p.secteur || p.naf || '-'}</div>
+        <div><b>Adresse:</b> ${p.adresse || '-'} (${p.distance_km || '?'} km)</div>
+        <div><b>Tél:</b> ${p.telephone ? `<a href="tel:${p.telephone}" class="text-emerald-400 underline">${p.telephone}</a> <a href="sms:${p.telephone}" class="ml-1 px-1.5 py-0.5 bg-emerald-900/70 rounded text-[11px]">💬 SMS</a>` : 'Non renseigné'} | <b>Email:</b> ${p.email || 'Non renseigné'}</div>
+        <div><b>Site:</b> ${p.site_web ? `<a href="${p.site_web}" target="_blank" class="text-sky-400 underline">${p.site_web}</a> (Score: ${p.audit_score ?? 'N/A'})` : 'Aucun'}</div>
+        ${(p.site_web && p.audit_score !== null && p.audit_score >= 60) ? `<div class="inline-block bg-emerald-900/70 text-emerald-300 px-2 py-0.5 rounded font-medium">Site déjà correct (score ${p.audit_score}/100)</div>` : ''}
+        <div><b>Tags:</b> ${(p.tags_list || []).join(', ')}</div>
+        ${(p.audit_defauts_list || []).length ? `<div class="text-amber-400"><b>Défauts:</b> ${p.audit_defauts_list.join(' ; ')}</div>` : ''}
+      `;
+      document.getElementById('sp-actions').innerHTML = `
+        <div class="flex flex-wrap gap-2 text-xs">
+          <a href="https://www.google.com/search?q=${q}" target="_blank" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded">Vérifier sur Google</a>
+          <a href="${mapsUrl}" target="_blank" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded">📍 Maps</a>
+          <button onclick="confirmNoSite(${p.id})" class="px-2 py-1 bg-red-900/70 hover:bg-red-800 rounded">Confirmé sans site</button>
+          <button onclick="setManualSite(${p.id})" class="px-2 py-1 bg-sky-900/70 hover:bg-sky-800 rounded">Saisir URL site</button>
+          <button onclick="editContact(${p.id})" class="px-2 py-1 bg-amber-900/70 hover:bg-amber-800 rounded">✏️ Compléter Tél / Email</button>
+          <a href="/api/prospects/${p.id}/mockup" target="_blank" class="px-2 py-1 bg-indigo-900/70 hover:bg-indigo-800 rounded">🖼️ Voir l'aperçu visuel</a>
+        </div>
+      `;
+      await loadOutreach(p.id);
+      renderCrm(p);
+    }
+
+    function renderCrm(p) {
+      const statuses = [
+        ['A_CONTACTER', 'À contacter'],
+        ['CONTACTE', 'Contacté'],
+        ['RELANCE', 'Relance'],
+        ['RDV', 'RDV'],
+        ['GAGNE', 'Gagné'],
+        ['PERDU', 'Perdu'],
+        ['NE_PAS_CONTACTER', 'Ne pas contacter']
+      ];
+      document.getElementById('sp-crm').innerHTML = `
+        <div class="text-xs font-semibold text-sky-400">Suivi CRM</div>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <label class="text-slate-400 block mb-1">Statut Kanban</label>
+            <select id="crm-statut" class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1">
+              ${statuses.map(([val, lbl]) => `<option value="${val}" ${p.statut_kanban === val ? 'selected' : ''}>${lbl}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="text-slate-400 block mb-1">Date de relance</label>
+            <input id="crm-relance" type="date" value="${p.date_relance || ''}" class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1" />
+          </div>
+        </div>
+        <div class="text-xs">
+          <label class="text-slate-400 block mb-1">Notes</label>
+          <textarea id="crm-notes" rows="3" class="w-full bg-slate-950 border border-slate-800 rounded p-2">${p.notes || ''}</textarea>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <button onclick="saveCrm(${p.id})" class="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 rounded font-medium">Enregistrer le suivi</button>
+          <button onclick="markContactedJ7(${p.id})" class="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 rounded font-medium">✅ Marquer contacté + relance J+7</button>
+        </div>
+        <div class="text-xs pt-2">
+          <div class="text-slate-400 font-semibold mb-1">Historique des contacts</div>
+          <div id="crm-history" class="space-y-1 max-h-36 overflow-y-auto text-slate-300">Chargement...</div>
+        </div>
+      `;
+      loadContactHistory(p.id);
+    }
+
+    async function loadContactHistory(id) {
+      const r = await fetch(`/api/prospects/${id}/contacts`);
+      const logs = await r.json();
+      const box = document.getElementById('crm-history');
+      if (!logs.length) {
+        box.innerHTML = '<div class="text-slate-500">Aucun contact enregistré.</div>';
+        return;
+      }
+      box.innerHTML = logs.map(l => `
+        <div class="bg-slate-950 border border-slate-800 rounded p-1.5">
+          <div class="text-slate-400">${l.date.slice(0, 16).replace('T', ' ')} • <b>${l.canal}</b> (${l.resultat || '-'})</div>
+        </div>
+      `).join('');
+    }
+
+    async function saveCrm(id) {
+      const statut = document.getElementById('crm-statut').value;
+      const relance = document.getElementById('crm-relance').value || null;
+      const notes = document.getElementById('crm-notes').value;
+      await fetch(`/api/prospects/${id}`, {
+        method: 'PATCH',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({statut_kanban: statut, date_relance: relance, notes: notes})
+      });
+      await loadProspects();
+      const updated = allProspects.find(x => x.id === id);
+      if (updated) openProspect(updated);
+    }
+
+    async function markContactedJ7(id) {
+      const d = new Date();
+      d.setDate(d.getDate() + 7);
+      const j7 = d.toISOString().slice(0, 10);
+      const notes = document.getElementById('crm-notes').value;
+      await fetch(`/api/prospects/${id}`, {
+        method: 'PATCH',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({statut_kanban: 'CONTACTE', date_relance: j7, notes: notes})
+      });
+      await fetch(`/api/prospects/${id}/contacts`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({canal: 'email', message: 'Contacté manuellement (Gmail / Tel)', resultat: 'Relance J+7 programmée'})
+      });
+      await loadProspects();
+      const updated = allProspects.find(x => x.id === id);
+      if (updated) openProspect(updated);
+    }
+
+    async function loadOutreach(id, variant = null) {
+      const url = `/api/prospects/${id}/outreach` + (variant !== null ? `?variant=${variant}` : '');
+      const r = await fetch(url);
+      const d = await r.json();
+      const gmailUrl = currentProspect.email
+        ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(currentProspect.email)}&su=${encodeURIComponent(d.email_subject)}&body=${encodeURIComponent(d.email_body)}`
+        : '#';
+      document.getElementById('sp-outreach').innerHTML = `
+        <div class="flex justify-between items-center text-xs">
+          <span class="font-semibold text-emerald-400">Message (${d.tag_utilise})</span>
+          <button onclick="loadOutreach(${id}, ${(d.variant_idx + 1) % 4})" class="px-2 py-0.5 bg-slate-800 rounded hover:bg-slate-700">Régénérer variante</button>
+        </div>
+        <textarea id="out-email" rows="6" class="w-full bg-slate-950 border border-slate-800 rounded p-2 text-xs">${d.email_body}</textarea>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <button onclick="navigator.clipboard.writeText(document.getElementById('out-email').value)" class="px-2 py-1 bg-slate-800 rounded">Copier Email</button>
+          ${currentProspect.email ? `<a href="${gmailUrl}" target="_blank" class="px-2 py-1 bg-sky-700 hover:bg-sky-600 rounded">Ouvrir dans Gmail</a>` : ''}
+          ${currentProspect.email ? `<button onclick="sendEmailNow(${id}, '${d.email_subject.replace(/'/g, "\\'")}')" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-500 rounded font-semibold">📤 Envoyer le mail maintenant</button>` : ''}
+        </div>
+        <div class="text-xs text-slate-400 mt-2"><b>Script appel 30s:</b> ${d.phone_script.accroche}</div>
+      `;
+    }
+
+    async function confirmNoSite(id) {
+      await fetch(`/api/prospects/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({confirm_no_site: true}) });
+      loadProspects();
+    }
+
+    async function sendEmailNow(id, subject) {
+      if (!currentProspect?.email) return;
+      if (!confirm(`Envoyer cet email à ${currentProspect.email} ?`)) return;
+      const body = document.getElementById('out-email').value;
+      const r = await fetch(`/api/prospects/${id}/send-email`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({to_email: currentProspect.email, subject: subject, body: body})
+      });
+      const res = await r.json();
+      if (!r.ok) {
+        alert('Erreur envoi : ' + (res.detail || 'inconnue'));
+        return;
+      }
+      alert(`Email envoyé ! Statut passé à CONTACTE, relance prévue le ${res.date_relance}.`);
+      await loadStats();
+      await loadProspects();
+    }
+
+    async function setManualSite(id) {
+      const url = prompt("URL du site web :");
+      if (!url) return;
+      await fetch(`/api/prospects/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({site_web: url}) });
+      loadProspects();
+    }
+
+    async function editContact(id) {
+      const tel = prompt("Téléphone :", currentProspect?.telephone || "");
+      if (tel === null) return;
+      const email = prompt("Email :", currentProspect?.email || "");
+      if (email === null) return;
+      await fetch(`/api/prospects/${id}`, {
+        method: 'PATCH',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({telephone: tel, email: email})
+      });
+      await loadProspects();
+      const updated = allProspects.find(x => x.id === id);
+      if (updated) openProspect(updated);
+    }
+
+    function renderKanban() {
+      const statuses = ['A_CONTACTER', 'CONTACTE', 'RELANCE', 'RDV', 'GAGNE', 'PERDU', 'NE_PAS_CONTACTER'];
+      const container = document.getElementById('view-kanban');
+      container.innerHTML = statuses.map(st => {
+        const items = allProspects.filter(p => p.statut_kanban === st).slice(0, 30);
+        return `
+          <div class="w-64 shrink-0 bg-slate-900 rounded p-2 flex flex-col gap-2 border border-slate-800"
+               ondragover="event.preventDefault()" ondrop="dropCard(event, '${st}')">
+            <div class="text-xs font-bold text-slate-300 border-b border-slate-800 pb-1">${st} (${items.length})</div>
+            <div class="space-y-2 overflow-y-auto flex-1">
+              ${items.map(p => `
+                <div draggable="true" ondragstart="event.dataTransfer.setData('text/plain', ${p.id})"
+                     onclick='openProspect(${JSON.stringify(p).replace(/'/g, "&#39;")})'
+                     class="bg-slate-800 p-2 rounded text-xs cursor-pointer hover:bg-slate-700">
+                  <div class="font-semibold text-white truncate">${p.nom}</div>
+                  <div class="text-slate-400">${p.ville || ''} • ${p.distance_km || '?'} km</div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function dropCard(ev, newStatus) {
+      ev.preventDefault();
+      const id = ev.dataTransfer.getData('text/plain');
+      await fetch(`/api/prospects/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({statut_kanban: newStatus}) });
+      loadProspects();
+    }
+
+    loadStats();
+    loadProspects();
+  </script>
+</body>
+</html>
